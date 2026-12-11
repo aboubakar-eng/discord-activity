@@ -45,7 +45,7 @@ export function DiscordPreviewCard({
   const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
 
   const typeMeta = ACTIVITY_TYPE_META[preset.activityType] ?? ACTIVITY_TYPE_META[0];
-  const headerLabel = preset.customHeader?.trim() || typeMeta.cardHeader;
+  const headerLabel = typeMeta.cardHeader;
 
   const duration = useMemo(
     () => computeActiveDuration(preset, activeStartedAt, nowMs),
@@ -163,16 +163,6 @@ export function DiscordPreviewCard({
               className={`text-xs font-semibold text-[#F2F3F5] ${clickableClass}`}
             >
               {headerLabel}
-            </button>
-          )}
-
-          {preset.presetName.trim() && (
-            <button
-              type="button"
-              onClick={() => onSelectField?.('presetName')}
-              className={`text-xs text-[#949BA4] truncate max-w-[140px] shrink-0 ${clickableClass}`}
-            >
-              {preset.presetName}
             </button>
           )}
         </div>

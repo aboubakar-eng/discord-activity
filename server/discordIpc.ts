@@ -58,8 +58,10 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
     instance: false,
   };
 
-  if (preset.details.trim()) {
-    activity['details'] = preset.details.trim().slice(0, 128);
+  const effectiveDetails = preset.details.trim() || preset.appName.trim();
+  if (effectiveDetails) {
+    activity['details'] = effectiveDetails.slice(0, 128);
+    activity['status_display_type'] = 2;
   }
   const rawState = preset.state.trim();
   const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);

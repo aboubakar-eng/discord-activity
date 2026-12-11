@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, ImagePlus, Loader2, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, ImagePlus, Loader2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { ActivityPreset, ActivityTypeCode, TimestampMode } from '../types/presence';
 import type { EditableCardField } from './DiscordPreviewCard';
 import { PartyEmojiPicker } from './PartyEmojiPicker';
@@ -92,7 +92,7 @@ export function PresetEditor({
   useEffect(() => {
     if (!highlightedField) return;
     const fieldMap: Record<EditableCardField, string> = {
-      header: 'field-customHeader',
+      header: 'field-activityType',
       presetName: 'field-presetName',
       appName: 'field-appName',
       details: 'field-details',
@@ -154,11 +154,11 @@ export function PresetEditor({
 
   return (
     <div className="space-y-7">
-      {/* Block 1: Type, Preset Name, Title, Description, State + Party */}
+      {/* Block 1: Type, Preset Name, Details, State + Counter */}
       <section className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#B5BAC1]">نوع النشاط</label>
+          <div id="field-activityType" className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#B5BAC1]">نوع النشاط في ديسكورد</label>
             <div className="grid grid-cols-4 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
               {ACTIVITY_OPTIONS.map((opt) => (
                 <button
@@ -178,43 +178,8 @@ export function PresetEditor({
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="field-customHeader" className="block text-xs font-medium text-[#B5BAC1]">
-              نص الحالة العلوي <span className="text-[#6D7380]">(اختياري)</span>
-            </label>
-            <input
-              id="field-customHeader"
-              type="text"
-              maxLength={32}
-              value={draft.customHeader || ''}
-              onChange={(e) => update('customHeader', e.target.value)}
-              placeholder="تلقائي حسب النوع (يلعب / يشاهد)"
-              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('header')}`}
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div className="space-y-1.5">
-            <label htmlFor="field-appName" className="block text-xs font-medium text-[#B5BAC1]">
-              اسم اللعبة أو النشاط
-            </label>
-            <input
-              id="field-appName"
-              type="text"
-              maxLength={64}
-              value={draft.appName}
-              onChange={(e) => update('appName', e.target.value)}
-              placeholder="Valorant Ranked"
-              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
-            />
-            <p className="text-[11px] text-[#7F8694]">
-              في ديسكورد يظهر اسم تطبيقك من بوابة المطورين (غيّر الاسم هناك ليطابق هذا الحقل).
-            </p>
-          </div>
-
-          <div className="space-y-1.5">
             <label htmlFor="field-presetName" className="block text-xs font-medium text-[#B5BAC1]">
-              اسم القالب
+              اسم القالب <span className="text-[#6D7380]">(للتنظيم هنا فقط)</span>
             </label>
             <input
               id="field-presetName"
@@ -222,14 +187,16 @@ export function PresetEditor({
               maxLength={64}
               value={draft.presetName}
               onChange={(e) => update('presetName', e.target.value)}
-              placeholder="سهرة قيمنق ليلية"
+              placeholder="Week 6"
               className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('presetName')}`}
             />
           </div>
+        </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div className="space-y-1.5">
             <label htmlFor="field-details" className="block text-xs font-medium text-[#B5BAC1]">
-              الوصف (السطر الأول)
+              السطر الأول (الوصف)
             </label>
             <input
               id="field-details"
@@ -237,14 +204,14 @@ export function PresetEditor({
               maxLength={128}
               value={draft.details}
               onChange={(e) => update('details', e.target.value)}
-              placeholder="رانك تنافسي مع الشباب"
+              placeholder="CS50's Introduction to Computer Science"
               className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('details')}`}
             />
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="field-state" className="block text-xs font-medium text-[#B5BAC1]">
-              الحالة (السطر الثاني)
+              السطر الثاني (الحالة)
             </label>
             <input
               id="field-state"
@@ -252,8 +219,38 @@ export function PresetEditor({
               maxLength={128}
               value={draft.state}
               onChange={(e) => update('state', e.target.value)}
-              placeholder="في اللوبي — خريطة Ascent"
+              placeholder="Week 6 · Python · lesson"
               className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('state')}`}
+            />
+          </div>
+
+          <div className="sm:col-span-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="field-appName" className="text-xs font-medium text-[#B5BAC1]">
+                اسم التطبيق في ديسكورد <span className="text-[#6D7380]">(للمعاينة)</span>
+              </label>
+              <a
+                href={
+                  (draft.applicationId || defaultApplicationId)
+                    ? `https://discord.com/developers/applications/${draft.applicationId || defaultApplicationId}/information`
+                    : 'https://discord.com/developers/applications'
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] text-[#8C96F8] hover:text-white inline-flex items-center gap-1"
+              >
+                <span>تغيير الاسم في بوابة ديسكورد</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <input
+              id="field-appName"
+              type="text"
+              maxLength={64}
+              value={draft.appName}
+              onChange={(e) => update('appName', e.target.value)}
+              placeholder="اكتب اسم تطبيقك في بوابة مطوري ديسكورد (مثل CS50 أو edX)"
+              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
             />
           </div>
         </div>

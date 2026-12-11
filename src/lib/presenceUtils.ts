@@ -226,7 +226,11 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
     type: preset.activityType,
     instance: false,
   };
-  if (preset.details.trim()) activity['details'] = preset.details.trim();
+  const effectiveDetails = preset.details.trim() || preset.appName.trim();
+  if (effectiveDetails) {
+    activity['details'] = effectiveDetails.slice(0, 128);
+    activity['status_display_type'] = 2;
+  }
   const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);
   const rawState = preset.state.trim();
   const shouldEmbedCounterInState =

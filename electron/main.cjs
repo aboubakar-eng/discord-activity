@@ -49,7 +49,14 @@ function isValidDiscordAsset(raw) {
 function buildActivityPayload(preset, activatedAtMs) {
   const actType = Number(preset.activityType) || 0;
   const activity = { type: actType, instance: false };
-  if (preset.details && preset.details.trim()) activity.details = preset.details.trim().slice(0, 128);
+  const effectiveDetails =
+    (preset.details && typeof preset.details === 'string' && preset.details.trim()) ||
+    (preset.appName && typeof preset.appName === 'string' && preset.appName.trim()) ||
+    '';
+  if (effectiveDetails) {
+    activity.details = effectiveDetails.slice(0, 128);
+    activity.status_display_type = 2;
+  }
   const rawState = preset.state && typeof preset.state === 'string' ? preset.state.trim() : '';
   const customEmoji =
     preset.partyEmoji && typeof preset.partyEmoji === 'string'

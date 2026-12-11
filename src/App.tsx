@@ -1,0 +1,615 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { CopyPlus, LogIn, LogOut, Play, Plus, Save, Square } from 'lucide-react';
+import type { ActivityPreset, DiscordUserProfile, RpcStatusResponse } from './types/presence';
+import { toDatetimeLocalValue } from './lib/presenceUtils';
+import { DiscordConnectModal } from './components/DiscordConnectModal';
+import { DesktopExeModal } from './components/DesktopExeModal';
+import { DiscordPreviewCard, type EditableCardField } from './components/DiscordPreviewCard';
+import { PresetEditor } from './components/PresetEditor';
+import { PresetsLibrary } from './components/PresetsLibrary';
+
+type ViewTab = 'editor' | 'presets';
+
+interface AuthStatusPayload {
+  connected: boolean;
+  oauthConfigured: boolean;
+  defaultApplicationId: string;
+  redirectUri: string;
+  user: DiscordUserProfile | null;
+}
+
+const DEFAULT_RPC_STATUS: RpcStatusResponse = {
+  ipcConnected: false,
+  ipcClientId: null,
+  ipcUser: null,
+  activePresetId: null,
+  activeStartedAt: null,
+  platform: 'web',
+  lastError: null,
+  isLocalhostRuntime: false,
+};
+
+function createBlankPreset(defaultAppId: string): ActivityPreset {
+  const twoHoursAgo = toDatetimeLocalValue(new Date(Date.now() - 2 * 3600 * 1000));
+  const twoHoursLater = toDatetimeLocalValue(new Date(Date.now() + 2 * 3600 * 1000));
+  return {
+    id: `draft-${Date.now()}`,
+    presetName: 'قالب جديد',
+    applicationId: defaultAppId,
+    appName: 'Valorant Ranked',
+    activityType: 0,
+    customHeader: '',
+    details: 'رانك تنافسي مع الشباب',
+    state: 'في اللوبي',
+    timestampMode: 'cumulative',
+    accumulatedSeconds: 0,
+    customStartIso: twoHoursAgo,
+    customEndIso: twoHoursLater,
+    largeImage: '/src/assets/images/preset_gaming_night_1797000079599.jpg',
+    largeText: '',
+    smallImage: '',
+    smallText: '',
+    partyEnabled: false,
+    partyEmoji: '',
+    partySize: 1,
+    partyMax: 5,
+    buttons: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export default function App() {
+  const [bootLoading, setBootLoading] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatusPayload>({
+    connected: false,
+    oauthConfigured: false,
+    defaultApplicationId: '',
+    redirectUri: '',
+    user: null,
+  });
+
+  const [activeTab, setActiveTab] = useState<ViewTab>('editor');
+  const [presets, setPresets] = useState<ActivityPreset[]>([]);
+  const [draft, setDraft] = useState<ActivityPreset>(() => createBlankPreset(''));
+  const [rpcStatus, setRpcStatus] = useState<RpcStatusResponse>(DEFAULT_RPC_STATUS);
+
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [desktopModalOpen, setDesktopModalOpen] = useState(false);
+  const [highlightedField, setHighlightedField] = useState<EditableCardField | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isActivating, setIsActivating] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'success' | 'info' | 'error'; text: string } | null>(
+    null,
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const showToast = useCallback((kind: 'success' | 'info' | 'error', text: string) => {
+    setToast({ kind, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    if (!highlightedField) return;
+    const t = window.setTimeout(() => setHighlightedField(null), 1600);
+    return () => window.clearTimeout(t);
+  }, [highlightedField]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const loadWorkspaceData = useCallback(async () => {
+    try {
+      const [authRes, presetsRes, rpcRes] = await Promise.all([
+        fetch('/api/auth/status', { credentials: 'include' }),
+        fetch('/api/presets', { credentials: 'include' }),
+        fetch('/api/rpc/status', { credentials: 'include' }),
+      ]);
+
+      let defaultAppId = '';
+      if (authRes.ok) {
+        const parsedAuth = (await authRes.json()) as AuthStatusPayload;
+        defaultAppId = parsedAuth.defaultApplicationId;
+        setAuthStatus(parsedAuth);
+      }
+
+      if (presetsRes.ok) {
+        const data = (await presetsRes.json()) as { presets: ActivityPreset[] };
+        setPresets(data.presets);
+        if (data.presets.length > 0) {
+          setDraft((prev) => data.presets.find((p) => p.id === prev.id) ?? data.presets[0]);
+        } else {
+          setDraft(createBlankPreset(defaultAppId));
+        }
+      }
+
+      if (rpcRes.ok) {
+        const rpc = (await rpcRes.json()) as RpcStatusResponse;
+        setRpcStatus(rpc);
+      }
+    } catch {
+      showToast('error', 'تعذّر الاتصال بالخادم المحلي.');
+    } finally {
+      setBootLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadWorkspaceData();
+  }, [loadWorkspaceData]);
+
+  const isDraftExisting = useMemo(
+    () => presets.some((p) => p.id === draft.id),
+    [presets, draft.id],
+  );
+
+  const isDraftActive = rpcStatus.activePresetId === draft.id;
+
+  const handleSavePreset = async (forceNew = false) => {
+    setIsSaving(true);
+    try {
+      const shouldCreate = forceNew || !isDraftExisting;
+      const endpoint = shouldCreate ? '/api/presets' : `/api/presets/${encodeURIComponent(draft.id)}`;
+      const method = shouldCreate ? 'POST' : 'PUT';
+      const payload = forceNew
+        ? { ...draft, presetName: `${draft.presetName} (نسخة)` }
+        : draft;
+
+      const resp = await fetch(endpoint, {
+        method,
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!resp.ok) throw new Error('Save failed');
+      const { preset: saved } = (await resp.json()) as { preset: ActivityPreset };
+
+      setPresets((prev) =>
+        shouldCreate ? [saved, ...prev] : prev.map((p) => (p.id === saved.id ? saved : p)),
+      );
+      setDraft(saved);
+
+      if (!shouldCreate && rpcStatus.activePresetId === saved.id) {
+        await handleActivatePreset(saved, true);
+      }
+
+      showToast('success', shouldCreate ? 'تم حفظ القالب الجديد.' : 'تم حفظ التعديلات.');
+    } catch {
+      showToast('error', 'تعذّر حفظ القالب.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const mergeSavedPreset = useCallback((savedPreset?: ActivityPreset | null) => {
+    if (!savedPreset) return;
+    setPresets((prev) => prev.map((p) => (p.id === savedPreset.id ? savedPreset : p)));
+    setDraft((prev) => (prev.id === savedPreset.id ? { ...prev, accumulatedSeconds: savedPreset.accumulatedSeconds } : prev));
+  }, []);
+
+  const handleActivatePreset = async (preset: ActivityPreset, silent = false) => {
+    setIsActivating(true);
+    try {
+      let targetPreset = preset;
+      // Ensure cumulative presets are saved in the library so their elapsed time persists
+      if (preset.timestampMode === 'cumulative' && !presets.some((p) => p.id === preset.id)) {
+        const createRes = await fetch('/api/presets', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(preset),
+        });
+        if (createRes.ok) {
+          const { preset: created } = (await createRes.json()) as { preset: ActivityPreset };
+          targetPreset = created;
+          setPresets((prev) => [created, ...prev]);
+          setDraft(created);
+        }
+      }
+
+      const resp = await fetch('/api/rpc/activity', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(targetPreset),
+      });
+      if (!resp.ok) throw new Error('RPC failed');
+      const status = (await resp.json()) as RpcStatusResponse;
+      mergeSavedPreset(status.savedPreset);
+      setRpcStatus(status);
+      if (!silent) {
+        showToast(
+          'success',
+          status.ipcConnected
+            ? `تم تشغيل «${targetPreset.presetName}» على حسابك في ديسكورد.`
+            : `تم تفعيل «${targetPreset.presetName}». اربط تطبيق ديسكورد ليظهر مباشرة في حسابك.`,
+        );
+      }
+    } catch {
+      showToast('error', 'تعذّر تشغيل النشاط.');
+    } finally {
+      setIsActivating(false);
+    }
+  };
+
+  const handleStopActivity = async () => {
+    try {
+      const resp = await fetch('/api/rpc/clear', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const status = (await resp.json()) as RpcStatusResponse;
+        mergeSavedPreset(status.savedPreset);
+        setRpcStatus(status);
+        showToast(
+          'info',
+          status.savedPreset
+            ? 'تم إيقاف النشاط وحفظ إجمالي وقتك تلقائياً.'
+            : 'تم إيقاف النشاط.',
+        );
+      }
+    } catch {
+      showToast('error', 'تعذّر إيقاف النشاط.');
+    }
+  };
+
+  const handleDeletePreset = async (presetId: string) => {
+    try {
+      const resp = await fetch(`/api/presets/${encodeURIComponent(presetId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        setPresets((prev) => {
+          const next = prev.filter((p) => p.id !== presetId);
+          if (draft.id === presetId) {
+            setDraft(next[0] ?? createBlankPreset(authStatus.defaultApplicationId));
+          }
+          return next;
+        });
+        if (rpcStatus.activePresetId === presetId) {
+          setRpcStatus((prev) => ({ ...prev, activePresetId: null, activeStartedAt: null }));
+        }
+        showToast('info', 'تم حذف القالب.');
+      }
+    } catch {
+      showToast('error', 'تعذّر حذف القالب.');
+    }
+  };
+
+  const handleConnectIpc = async (applicationId: string): Promise<RpcStatusResponse | null> => {
+    try {
+      const resp = await fetch('/api/rpc/connect', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ applicationId }),
+      });
+      if (resp.ok) {
+        const status = (await resp.json()) as RpcStatusResponse;
+        setRpcStatus(status);
+        return status;
+      }
+    } catch {
+      // Handled by caller
+    }
+    return null;
+  };
+
+  const handleDesktopAuthorized = useCallback(
+    (user: DiscordUserProfile, applicationId: string) => {
+      setAuthStatus((prev) => ({
+        ...prev,
+        connected: true,
+        user,
+        defaultApplicationId: prev.defaultApplicationId || applicationId,
+      }));
+      setDraft((prev) =>
+        prev.applicationId ? prev : { ...prev, applicationId },
+      );
+      showToast('success', `تم تفويض وربط حساب ${user.globalName} من تطبيق ديسكورد بنجاح.`);
+    },
+    [showToast],
+  );
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      setAuthStatus((prev) => ({ ...prev, connected: false, user: null }));
+      setRpcStatus((prev) => ({ ...prev, ipcConnected: false, ipcUser: null }));
+      showToast('info', 'تم فصل حساب ديسكورد.');
+    } catch {
+      showToast('error', 'تعذّر تسجيل الخروج.');
+    }
+  };
+
+  if (bootLoading) {
+    return (
+      <div className="min-h-screen bg-[#0E1014] flex items-center justify-center text-sm text-[#949BA4]">
+        جاري التحميل...
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0E1014] text-[#F2F3F5] flex flex-col">
+      {/* Clean 3-Zone Top Bar */}
+      <header className="h-16 border-b border-white/[0.08] bg-[#0E1014] sticky top-0 z-30">
+        <div className="max-w-[1200px] h-full mx-auto px-6 flex items-center justify-between gap-8">
+          {/* Zone 1: Brand */}
+          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+            Presence Studio
+          </span>
+
+          {/* Zone 2: Minimal Nav */}
+          <nav className="flex items-center gap-6 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setActiveTab('editor')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'editor'
+                  ? 'text-white border-b-2 border-[#5865F2]'
+                  : 'text-[#949BA4] hover:text-white'
+              }`}
+            >
+              تخصيص النشاط
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('presets')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'presets'
+                  ? 'text-white border-b-2 border-[#5865F2]'
+                  : 'text-[#949BA4] hover:text-white'
+              }`}
+            >
+              القوالب الجاهزة ({presets.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setDesktopModalOpen(true)}
+              className="py-1 text-[#949BA4] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              تطبيق .exe
+            </button>
+          </nav>
+
+          {/* Zone 3: Single Discord Account Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            {authStatus.user ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConnectModalOpen(true)}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] transition-colors cursor-pointer"
+                >
+                  {authStatus.user.avatarUrl ? (
+                    <img
+                      src={authStatus.user.avatarUrl}
+                      alt={authStatus.user.globalName}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="w-6 h-6 rounded-full bg-[#5865F2] flex items-center justify-center text-[11px] font-bold text-white">
+                      {authStatus.user.globalName.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="text-xs font-medium text-white max-w-[120px] truncate">
+                    {authStatus.user.globalName}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="فصل الحساب"
+                  aria-label="فصل الحساب"
+                  className="p-2 text-[#949BA4] hover:text-white hover:bg-white/[0.06] rounded-lg cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConnectModalOpen(true)}
+                className="px-4 py-2 text-xs font-semibold bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>ربط ديسكورد</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="flex-1 max-w-[1200px] w-full mx-auto px-6 py-8 space-y-6">
+        {toast && (
+          <div
+            role="status"
+            className={`px-4 py-2.5 rounded-xl text-xs font-medium border ${
+              toast.kind === 'success'
+                ? 'bg-[#23A55A]/12 border-[#23A55A]/30 text-[#86EFAC]'
+                : toast.kind === 'error'
+                  ? 'bg-[#DA373C]/12 border-[#DA373C]/30 text-[#FCA5A5]'
+                  : 'bg-[#5865F2]/12 border-[#5865F2]/30 text-[#C7CEFF]'
+            }`}
+          >
+            {toast.text}
+          </div>
+        )}
+
+        {activeTab === 'editor' ? (
+          <div className="space-y-6">
+            {/* Quick Presets Switcher Strip */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {presets.map((p) => {
+                const selected = draft.id === p.id;
+                const live = rpcStatus.activePresetId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setDraft(p)}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 border ${
+                      selected
+                        ? 'bg-[#1D2230] border-[#5865F2] text-white'
+                        : 'bg-[#15181F] border-white/[0.08] text-[#B5BAC1] hover:text-white'
+                    }`}
+                  >
+                    <span>{p.presetName}</span>
+                    {live && <span className="text-[11px] text-[#23A55A]">· شغّال</span>}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setDraft(createBlankPreset(authStatus.defaultApplicationId))}
+                className="px-3 py-2 rounded-lg text-xs font-medium bg-[#15181F] hover:bg-[#1E222D] border border-dashed border-white/[0.15] text-[#949BA4] hover:text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>جديد</span>
+              </button>
+            </div>
+
+            {/* 2-Column Clean Workspace: Editor + Interactive Live Card */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div className="lg:col-span-7">
+                <PresetEditor
+                  draft={draft}
+                  highlightedField={highlightedField}
+                  defaultApplicationId={authStatus.defaultApplicationId}
+                  nowMs={nowMs}
+                  activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
+                  onChange={setDraft}
+                />
+              </div>
+
+              <aside className="lg:col-span-5 lg:sticky lg:top-24 space-y-4">
+                <DiscordPreviewCard
+                  preset={draft}
+                  user={authStatus.user}
+                  isLiveActive={isDraftActive}
+                  ipcConnected={rpcStatus.ipcConnected}
+                  activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
+                  nowMs={nowMs}
+                  onSelectField={setHighlightedField}
+                  onChangePartyEmoji={(emoji) => setDraft((prev) => ({ ...prev, partyEmoji: emoji }))}
+                />
+
+                {isDraftActive && !rpcStatus.ipcConnected && (
+                  <div className="bg-[#F0B232]/10 border border-[#F0B232]/30 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
+                    <span className="text-[#FDE68A] leading-snug">
+                      ليظهر النشاط في حسابك بديسكورد، شغّله على جهازك عبر تطبيق .exe أو المشغّل السريع.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDesktopModalOpen(true)}
+                      className="px-3 py-1.5 bg-[#F0B232] hover:bg-[#D99E26] text-[#111214] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      تشغيل محلياً
+                    </button>
+                  </div>
+                )}
+
+                {/* Primary Controls directly under preview */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  {isDraftActive ? (
+                    <button
+                      type="button"
+                      onClick={handleStopActivity}
+                      className="py-2.5 px-4 rounded-xl bg-[#DA373C] hover:bg-[#C12D32] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>إيقاف النشاط</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleActivatePreset(draft)}
+                      disabled={isActivating}
+                      className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>{isActivating ? 'جاري التفعيل...' : 'تشغيل النشاط'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleSavePreset(false)}
+                    disabled={isSaving}
+                    className="py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSaving ? 'جاري الحفظ...' : isDraftExisting ? 'حفظ التعديلات' : 'حفظ كقالب'}</span>
+                  </button>
+                </div>
+
+                {isDraftExisting && (
+                  <button
+                    type="button"
+                    onClick={() => handleSavePreset(true)}
+                    disabled={isSaving}
+                    className="w-full py-2 px-3 rounded-xl bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-[#B5BAC1] hover:text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <CopyPlus className="w-3.5 h-3.5" />
+                    <span>حفظ كقالب جديد منفصل</span>
+                  </button>
+                )}
+              </aside>
+            </div>
+          </div>
+        ) : (
+          <PresetsLibrary
+            presets={presets}
+            activePresetId={rpcStatus.activePresetId}
+            activeStartedAt={rpcStatus.activeStartedAt}
+            nowMs={nowMs}
+            onActivate={(preset) => handleActivatePreset(preset)}
+            onStop={handleStopActivity}
+            onEdit={(preset) => {
+              setDraft(preset);
+              setActiveTab('editor');
+            }}
+            onDelete={handleDeletePreset}
+            onCreateNew={() => {
+              setDraft(createBlankPreset(authStatus.defaultApplicationId));
+              setActiveTab('editor');
+            }}
+          />
+        )}
+      </main>
+
+      {/* Discord App vs Browser Real Connection Modal */}
+      <DiscordConnectModal
+        open={connectModalOpen}
+        oauthConfigured={authStatus.oauthConfigured}
+        defaultApplicationId={authStatus.defaultApplicationId}
+        redirectUri={authStatus.redirectUri}
+        rpcStatus={rpcStatus}
+        activePreset={draft}
+        onClose={() => setConnectModalOpen(false)}
+        onConnected={loadWorkspaceData}
+        onDesktopAuthorized={handleDesktopAuthorized}
+        onConnectIpc={handleConnectIpc}
+      />
+
+      <DesktopExeModal
+        open={desktopModalOpen}
+        activePreset={draft}
+        defaultApplicationId={authStatus.defaultApplicationId}
+        onClose={() => setDesktopModalOpen(false)}
+      />
+    </div>
+  );
+}

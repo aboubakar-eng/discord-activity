@@ -1,0 +1,6 @@
+{
+  "name": "Presence Studio — استوديو نشاط ديسكورد",
+  "description": "استوديو محلي لتسجيل الدخول بحساب ديسكورد وتخصيص نشاط الألعاب والمشاهدة مع وقت بداية مخصص وقوالب جاهزة للتشغيل الفوري.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,822 @@
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, ipcMain } = require('electron');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+
+// ---------------------------------------------------------------------------
+// 1. Pure Node.js Discord Desktop IPC Bridge (\\?\pipe\discord-ipc-0..9)
+// ---------------------------------------------------------------------------
+const OP_HANDSHAKE = 0;
+const OP_FRAME = 1;
+const OP_CLOSE = 2;
+const OP_PING = 3;
+const OP_PONG = 4;
+
+function getIpcPaths() {
+  if (process.platform === 'win32') {
+    return Array.from({ length: 10 }, (_, i) => `\\\\?\\pipe\\discord-ipc-${i}`);
+  }
+  const dirs = Array.from(
+    new Set([process.env.XDG_RUNTIME_DIR, process.env.TMPDIR, '/tmp'].filter(Boolean)),
+  );
+  const list = [];
+  for (const dir of dirs) {
+    for (let i = 0; i < 10; i++) {
+      list.push(path.join(dir, `discord-ipc-${i}`));
+    }
+  }
+  return list;
+}
+
+function encodeFrame(op, payload) {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8');
+  const header = Buffer.alloc(8);
+  header.writeInt32LE(op, 0);
+  header.writeInt32LE(data.length, 4);
+  return Buffer.concat([header, data]);
+}
+
+function buildActivityPayload(preset, activatedAtMs) {
+  const activity = { type: Number(preset.activityType) || 0 };
+  if (preset.details && preset.details.trim()) activity.details = preset.details.trim().slice(0, 128);
+  const rawState = preset.state && typeof preset.state === 'string' ? preset.state.trim() : '';
+  const customEmoji =
+    preset.partyEmoji && typeof preset.partyEmoji === 'string'
+      ? preset.partyEmoji.trim().slice(0, 8)
+      : '';
+
+  if (preset.partyEnabled && Number(preset.partyMax) >= 1 && customEmoji) {
+    const max = Math.max(1, Math.min(999, Math.floor(Number(preset.partyMax))));
+    const size = Math.max(1, Math.min(max, Math.floor(Number(preset.partySize) || 1)));
+    const badge = `${customEmoji} (${size}/${max})`;
+    activity.state = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
+  } else if (rawState) {
+    activity.state = rawState.slice(0, 128);
+  }
+
+  if (preset.timestampMode === 'now') {
+    activity.timestamps = { start: Math.floor(activatedAtMs / 1000) };
+  } else if (preset.timestampMode === 'cumulative') {
+    const accum = Math.max(0, Math.floor(Number(preset.accumulatedSeconds) || 0));
+    activity.timestamps = { start: Math.floor(activatedAtMs / 1000) - accum };
+  } else if (preset.timestampMode === 'custom_start' && preset.customStartIso) {
+    const startMs = Date.parse(preset.customStartIso);
+    if (!Number.isNaN(startMs)) activity.timestamps = { start: Math.floor(startMs / 1000) };
+  } else if (preset.timestampMode === 'countdown' && preset.customEndIso) {
+    const endMs = Date.parse(preset.customEndIso);
+    if (!Number.isNaN(endMs)) {
+      activity.timestamps = {
+        start: Math.floor(activatedAtMs / 1000),
+        end: Math.floor(endMs / 1000),
+      };
+    }
+  }
+
+  const assets = {};
+  if (preset.largeImage && preset.largeImage.trim() && !preset.largeImage.startsWith('/src/')) {
+    assets.large_image = preset.largeImage.trim().slice(0, 256);
+  }
+  if (preset.largeText && preset.largeText.trim()) assets.large_text = preset.largeText.trim().slice(0, 128);
+  if (preset.smallImage && preset.smallImage.trim() && !preset.smallImage.startsWith('/src/')) {
+    assets.small_image = preset.smallImage.trim().slice(0, 256);
+  }
+  if (preset.smallText && preset.smallText.trim()) assets.small_text = preset.smallText.trim().slice(0, 128);
+  if (Object.keys(assets).length > 0) activity.assets = assets;
+
+  if (preset.partyEnabled && Number(preset.partyMax) >= 1 && !customEmoji) {
+    const max = Math.max(1, Math.min(999, Math.floor(Number(preset.partyMax))));
+    const size = Math.max(1, Math.min(max, Math.floor(Number(preset.partySize) || 1)));
+    activity.party = { id: `party_${String(preset.id || 'p').slice(0, 16)}`, size: [size, max] };
+  }
+
+  if (Array.isArray(preset.buttons)) {
+    const valid = preset.buttons
+      .filter((b) => b && typeof b.label === 'string' && b.label.trim() && /^https?:\/\//i.test(String(b.url || '').trim()))
+      .slice(0, 2)
+      .map((b) => ({ label: b.label.trim().slice(0, 32), url: b.url.trim().slice(0, 512) }));
+    if (valid.length > 0) activity.buttons = valid;
+  }
+
+  return activity;
+}
+
+class DesktopDiscordIpc {
+  constructor() {
+    this.socket = null;
+    this.connected = false;
+    this.clientId = null;
+    this.ipcUser = null;
+    this.activePresetId = null;
+    this.activePresetMode = null;
+    this.activeStartedAt = null;
+    this.lastFlushedAt = null;
+    this.checkpointTimer = null;
+    this.lastError = null;
+    this.rxBuffer = Buffer.alloc(0);
+  }
+
+  getStatus() {
+    return {
+      ipcConnected: this.connected,
+      ipcClientId: this.clientId,
+      ipcUser: this.ipcUser,
+      activePresetId: this.activePresetId,
+      activeStartedAt: this.activeStartedAt,
+      platform: os.platform(),
+      lastError: this.lastError,
+      isLocalhostRuntime: true,
+    };
+  }
+
+  disconnect() {
+    if (this.socket) {
+      try {
+        this.socket.destroy();
+      } catch {}
+      this.socket = null;
+    }
+    this.connected = false;
+    this.clientId = null;
+    this.ipcUser = null;
+    this.rxBuffer = Buffer.alloc(0);
+  }
+
+  tryConnect(pipePath) {
+    return new Promise((resolve, reject) => {
+      const sock = net.createConnection(pipePath);
+      const timer = setTimeout(() => {
+        sock.destroy();
+        reject(new Error('timeout'));
+      }, 600);
+      sock.once('connect', () => {
+        clearTimeout(timer);
+        resolve(sock);
+      });
+      sock.once('error', (err) => {
+        clearTimeout(timer);
+        sock.destroy();
+        reject(err);
+      });
+    });
+  }
+
+  async connect(clientId) {
+    const trimmed = String(clientId || '').trim();
+    if (!/^\d{17,20}$/.test(trimmed)) {
+      this.lastError = 'معرّف التطبيق (Application ID) يجب أن يتكون من 17 إلى 20 رقماً.';
+      return this.getStatus();
+    }
+    if (this.connected && this.clientId === trimmed && this.socket) {
+      this.lastError = null;
+      return this.getStatus();
+    }
+
+    this.disconnect();
+    for (const pipe of getIpcPaths()) {
+      try {
+        const sock = await this.tryConnect(pipe);
+        this.socket = sock;
+        this.clientId = trimmed;
+        sock.on('close', () => {
+          if (this.socket === sock) {
+            this.connected = false;
+            this.socket = null;
+          }
+        });
+        sock.on('error', () => {
+          if (this.socket === sock) {
+            this.connected = false;
+            this.socket = null;
+          }
+        });
+
+        const ready = await this.handshake(sock, trimmed);
+        if (ready) {
+          this.connected = true;
+          this.lastError = null;
+          return this.getStatus();
+        }
+        this.disconnect();
+      } catch {}
+    }
+
+    this.lastError = 'افتح برنامج Discord Desktop على جهازك ثم أعد المحاولة.';
+    return this.getStatus();
+  }
+
+  handshake(sock, clientId) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), 1800);
+
+      sock.on('data', (chunk) => {
+        this.rxBuffer = Buffer.concat([this.rxBuffer, chunk]);
+        while (this.rxBuffer.length >= 8) {
+          const op = this.rxBuffer.readInt32LE(0);
+          const len = this.rxBuffer.readInt32LE(4);
+          if (len < 0 || len > 1024 * 1024) {
+            this.disconnect();
+            finish(false);
+            return;
+          }
+          if (this.rxBuffer.length < 8 + len) break;
+          const body = this.rxBuffer.subarray(8, 8 + len).toString('utf8');
+          this.rxBuffer = this.rxBuffer.subarray(8 + len);
+
+          if (op === OP_PING) {
+            try {
+              sock.write(encodeFrame(OP_PONG, JSON.parse(body)));
+            } catch {}
+          } else if (op === OP_CLOSE) {
+            this.disconnect();
+            finish(false);
+          } else if (op === OP_FRAME && !settled) {
+            try {
+              const parsed = JSON.parse(body);
+              if (parsed.evt === 'READY') {
+                const u = parsed.data && parsed.data.user;
+                if (u && u.id && u.username) {
+                  this.ipcUser = {
+                    id: u.id,
+                    username: u.username,
+                    globalName: u.global_name || u.username,
+                    avatarUrl: u.avatar
+                      ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.${
+                          u.avatar.startsWith('a_') ? 'gif' : 'png'
+                        }?size=256`
+                      : null,
+                    bannerColor: '#5865F2',
+                    authenticated: true,
+                    source: 'ipc',
+                  };
+                }
+                finish(true);
+              }
+            } catch {}
+          }
+        }
+      });
+
+      try {
+        sock.write(encodeFrame(OP_HANDSHAKE, { v: 1, client_id: clientId }));
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  flushCumulative() {
+    if (this.activePresetMode !== 'cumulative' || !this.activePresetId || !this.lastFlushedAt) {
+      return null;
+    }
+    const now = Date.now();
+    const deltaSec = Math.floor((now - this.lastFlushedAt) / 1000);
+    if (deltaSec <= 0) return null;
+    this.lastFlushedAt = this.lastFlushedAt + deltaSec * 1000;
+    const list = loadPresets();
+    const idx = list.findIndex((p) => p.id === this.activePresetId);
+    if (idx === -1) return null;
+    const prevSec = Math.max(0, Math.floor(Number(list[idx].accumulatedSeconds) || 0));
+    list[idx] = {
+      ...list[idx],
+      accumulatedSeconds: prevSec + deltaSec,
+      updatedAt: new Date().toISOString(),
+    };
+    savePresets(list);
+    return list[idx];
+  }
+
+  stopCheckpoint() {
+    if (this.checkpointTimer) {
+      clearInterval(this.checkpointTimer);
+      this.checkpointTimer = null;
+    }
+  }
+
+  async activate(preset) {
+    let savedPrev = null;
+    if (this.activePresetId && this.activePresetId !== preset.id) {
+      savedPrev = this.flushCumulative();
+    }
+    this.stopCheckpoint();
+
+    const now = Date.now();
+    this.activePresetId = preset.id;
+    this.activePresetMode = preset.timestampMode;
+    this.activeStartedAt = now;
+    this.lastFlushedAt = now;
+
+    if (preset.timestampMode === 'cumulative') {
+      this.checkpointTimer = setInterval(() => this.flushCumulative(), 30000);
+    }
+
+    const appId = String(preset.applicationId || '').trim() || this.clientId || '';
+    if (/^\d{17,20}$/.test(appId) && (!this.connected || this.clientId !== appId)) {
+      await this.connect(appId);
+    }
+    if (this.connected && this.socket) {
+      try {
+        this.socket.write(
+          encodeFrame(OP_FRAME, {
+            cmd: 'SET_ACTIVITY',
+            args: { pid: process.pid, activity: buildActivityPayload(preset, now) },
+            nonce: crypto.randomUUID(),
+          }),
+        );
+        this.lastError = null;
+      } catch {
+        this.connected = false;
+        this.lastError = 'انقطع الاتصال مع برنامج ديسكورد.';
+      }
+    }
+    return { ...this.getStatus(), savedPreset: savedPrev };
+  }
+
+  clear() {
+    const savedPreset = this.flushCumulative();
+    this.stopCheckpoint();
+    this.activePresetId = null;
+    this.activePresetMode = null;
+    this.activeStartedAt = null;
+    this.lastFlushedAt = null;
+    if (this.connected && this.socket) {
+      try {
+        this.socket.write(
+          encodeFrame(OP_FRAME, {
+            cmd: 'SET_ACTIVITY',
+            args: { pid: process.pid, activity: null },
+            nonce: crypto.randomUUID(),
+          }),
+        );
+      } catch {
+        this.connected = false;
+      }
+    }
+    return { ...this.getStatus(), savedPreset };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Persistent Local Presets Storage in %APPDATA%\Presence Studio
+// ---------------------------------------------------------------------------
+function getDefaultPresets() {
+  const nowIso = new Date().toISOString();
+  const threeHoursAgo = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 16);
+  const twoDaysAgo = new Date(Date.now() - 52 * 3600 * 1000).toISOString().slice(0, 16);
+  const twoHoursLater = new Date(Date.now() + 2 * 3600 * 1000).toISOString().slice(0, 16);
+  return [
+    {
+      id: 'preset-gaming-night',
+      presetName: 'سهرة قيمنق ليلية',
+      applicationId: '',
+      appName: 'Valorant Ranked',
+      activityType: 0,
+      customHeader: '',
+      details: 'رانك تنافسي مع الشباب',
+      state: 'في اللوبي — خريطة Ascent',
+      timestampMode: 'custom_start',
+      accumulatedSeconds: 0,
+      customStartIso: threeHoursAgo,
+      customEndIso: twoHoursLater,
+      largeImage: '/src/assets/images/preset_gaming_night_1797000079599.jpg',
+      largeText: 'سهرة قيمنق',
+      smallImage: '',
+      smallText: '',
+      partyEnabled: true,
+      partySize: 3,
+      partyMax: 5,
+      buttons: [{ label: 'دخول السيرفر', url: 'https://discord.com' }],
+      updatedAt: nowIso,
+    },
+    {
+      id: 'preset-watching-cinema',
+      presetName: 'مشاهدة أنمي ومسلسلات',
+      applicationId: '',
+      appName: 'سينما منتصف الليل',
+      activityType: 3,
+      customHeader: '',
+      details: 'متابعة الحلقات الجديدة بجودة 4K',
+      state: 'الموسم الثاني · الحلقة 14',
+      timestampMode: 'cumulative',
+      accumulatedSeconds: 5400,
+      customStartIso: twoDaysAgo,
+      customEndIso: twoHoursLater,
+      largeImage: '/src/assets/images/preset_watching_cinema_1797000079052.jpg',
+      largeText: 'وقت المشاهدة',
+      smallImage: '',
+      smallText: '',
+      partyEnabled: false,
+      partySize: 1,
+      partyMax: 4,
+      buttons: [],
+      updatedAt: nowIso,
+    },
+  ];
+}
+
+function getPresetsFilePath() {
+  return path.join(app.getPath('userData'), 'presets.json');
+}
+
+function loadPresets() {
+  try {
+    const file = getPresetsFilePath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {}
+  const defaults = getDefaultPresets();
+  savePresets(defaults);
+  return defaults;
+}
+
+function savePresets(list) {
+  const file = getPresetsFilePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(list, null, 2), 'utf8');
+}
+
+// ---------------------------------------------------------------------------
+// 3. Embedded Zero-Dependency Local HTTP Server for dist/ + /api/*
+// ---------------------------------------------------------------------------
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 512 * 1024) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+function readRawBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new Error('حجم الصورة يتجاوز الحد المسموح (5 ميغابايت).'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function detectImageMagic(buf) {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { ext: '.png', mime: 'image/png' };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: '.jpg', mime: 'image/jpeg' };
+  }
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return { ext: '.gif', mime: 'image/gif' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { ext: '.webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+async function uploadImageToCatbox(buf, filename, mime) {
+  try {
+    const form = new FormData();
+    form.append('reqtype', 'fileupload');
+    form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const resp = await fetch('https://catbox.moe/user/api.php', {
+        method: 'POST',
+        body: form,
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const text = (await resp.text()).trim();
+      return /^https:\/\/files\.catbox\.moe\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(body);
+}
+
+const ipcBridge = new DesktopDiscordIpc();
+
+function startEmbeddedServer(distDir) {
+  return new Promise((resolve) => {
+    const server = http.createServer(async (req, res) => {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const pathname = urlObj.pathname;
+
+      if (pathname === '/api/auth/status' && req.method === 'GET') {
+        const st = ipcBridge.getStatus();
+        sendJson(res, 200, {
+          connected: Boolean(st.ipcUser),
+          oauthConfigured: false,
+          defaultApplicationId: st.ipcClientId || '',
+          redirectUri: `http://127.0.0.1:${server.address().port}/auth/callback`,
+          user: st.ipcUser,
+        });
+        return;
+      }
+
+      if (pathname === '/api/auth/logout' && req.method === 'POST') {
+        ipcBridge.disconnect();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === '/api/auth/desktop-authorize' && req.method === 'POST') {
+        sendJson(res, 200, { sessionCreated: false });
+        return;
+      }
+
+      if (pathname === '/api/presets' && req.method === 'GET') {
+        sendJson(res, 200, { presets: loadPresets() });
+        return;
+      }
+
+      if (pathname === '/api/presets' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const list = loadPresets();
+        const created = {
+          ...body,
+          id: `preset-${crypto.randomBytes(6).toString('hex')}`,
+          updatedAt: new Date().toISOString(),
+        };
+        savePresets([created, ...list].slice(0, 60));
+        sendJson(res, 201, { preset: created });
+        return;
+      }
+
+      if (pathname.startsWith('/api/presets/') && req.method === 'PUT') {
+        const id = decodeURIComponent(pathname.slice('/api/presets/'.length));
+        const body = await readJsonBody(req);
+        const list = loadPresets();
+        const idx = list.findIndex((p) => p.id === id);
+        if (idx === -1) return sendJson(res, 404, { error: 'Not found' });
+        const updated = { ...list[idx], ...body, id, updatedAt: new Date().toISOString() };
+        list[idx] = updated;
+        savePresets(list);
+        sendJson(res, 200, { preset: updated });
+        return;
+      }
+
+      if (pathname.startsWith('/api/presets/') && req.method === 'DELETE') {
+        const id = decodeURIComponent(pathname.slice('/api/presets/'.length));
+        const list = loadPresets();
+        savePresets(list.filter((p) => p.id !== id));
+        if (ipcBridge.activePresetId === id) ipcBridge.clear();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === '/api/rpc/status' && req.method === 'GET') {
+        sendJson(res, 200, ipcBridge.getStatus());
+        return;
+      }
+
+      if (pathname === '/api/rpc/connect' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const st = await ipcBridge.connect(body.applicationId);
+        sendJson(res, 200, st);
+        return;
+      }
+
+      if (pathname === '/api/rpc/activity' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const st = await ipcBridge.activate(body);
+        sendJson(res, 200, st);
+        return;
+      }
+
+      if (pathname === '/api/rpc/clear' && req.method === 'POST') {
+        sendJson(res, 200, ipcBridge.clear());
+        return;
+      }
+
+      if (pathname === '/api/upload-image' && req.method === 'POST') {
+        try {
+          const buf = await readRawBody(req, 5 * 1024 * 1024);
+          const detected = detectImageMagic(buf);
+          if (!detected) {
+            sendJson(res, 400, { error: 'صيغة الصورة غير مدعومة (PNG, JPG, GIF, WebP فقط).' });
+            return;
+          }
+          const uploadsDir = path.join(app.getPath('userData'), 'uploads');
+          fs.mkdirSync(uploadsDir, { recursive: true });
+          const filename = `${crypto.randomBytes(12).toString('hex')}${detected.ext}`;
+          const targetPath = path.resolve(uploadsDir, filename);
+          if (!targetPath.startsWith(uploadsDir + path.sep)) {
+            sendJson(res, 400, { error: 'Invalid path' });
+            return;
+          }
+          fs.writeFileSync(targetPath, buf);
+          const localUrl = `/api/uploads/${filename}`;
+          const publicUrl = await uploadImageToCatbox(buf, filename, detected.mime);
+          sendJson(res, 200, {
+            url: publicUrl || localUrl,
+            localUrl,
+            hostedPublicly: Boolean(publicUrl),
+          });
+        } catch (err) {
+          sendJson(res, 400, { error: err && err.message ? err.message : 'فشل رفع الصورة.' });
+        }
+        return;
+      }
+
+      if (pathname.startsWith('/api/uploads/') && req.method === 'GET') {
+        const filename = pathname.slice('/api/uploads/'.length);
+        if (!/^[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(filename)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const uploadsDir = path.join(app.getPath('userData'), 'uploads');
+        const targetPath = path.resolve(uploadsDir, filename);
+        if (!targetPath.startsWith(uploadsDir + path.sep) || !fs.existsSync(targetPath)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const ext = path.extname(filename).toLowerCase();
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        fs.createReadStream(targetPath).pipe(res);
+        return;
+      }
+
+      // Serve built static assets from dist/
+      const safeRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      let filePath = path.resolve(distDir, safeRel);
+      if (!filePath.startsWith(distDir + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(distDir, 'index.html');
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+      fs.createReadStream(filePath).pipe(res);
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      resolve(server.address().port);
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4. Electron Window + System Tray Lifecycle
+// ---------------------------------------------------------------------------
+let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+
+function createTrayIcon() {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#5865F2"/><circle cx="16" cy="16" r="6" fill="#FFFFFF"/></svg>`;
+  return nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+}
+
+function createTray() {
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip('Presence Studio — نشاط ديسكورد');
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'فتح Presence Studio',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+    },
+    {
+      label: 'إيقاف النشاط الحالي',
+      click: () => ipcBridge.clear(),
+    },
+    { type: 'separator' },
+    {
+      label: 'إنهاء التطبيق',
+      click: () => {
+        isQuitting = true;
+        ipcBridge.clear();
+        ipcBridge.disconnect();
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('double-click', () => {
+    if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+app.whenReady().then(async () => {
+  const distDir = path.resolve(__dirname, '..', 'dist');
+  const port = await startEmbeddedServer(distDir);
+
+  mainWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    backgroundColor: '#0E1014',
+    title: 'Presence Studio — استوديو نشاط ديسكورد',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  createTray();
+  mainWindow.loadURL(`http://127.0.0.1:${port}`);
+});
+
+ipcMain.handle('desktop:get-auto-launch', () => {
+  return app.getLoginItemSettings().openAtLogin;
+});
+
+ipcMain.handle('desktop:set-auto-launch', (_e, enabled) => {
+  app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+  return app.getLoginItemSettings().openAtLogin;
+});
+
+ipcMain.handle('desktop:minimize-to-tray', () => {
+  if (mainWindow) mainWindow.hide();
+});
+
+ipcMain.handle('desktop:quit', () => {
+  isQuitting = true;
+  ipcBridge.clear();
+  ipcBridge.disconnect();
+  app.quit();
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  ipcBridge.clear();
+  ipcBridge.disconnect();
+});

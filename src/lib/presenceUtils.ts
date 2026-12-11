@@ -1,0 +1,344 @@
+import type { ActivityPreset, ActivityTypeCode } from '../types/presence';
+
+export function isTrustedOAuthOrigin(origin: string): boolean {
+  return origin === window.location.origin;
+}
+
+export const ACTIVITY_TYPE_META: Record<
+  ActivityTypeCode,
+  {
+    label: string;
+    cardHeader: string;
+    shortVerb: string;
+  }
+> = {
+  0: {
+    label: 'يلعب لعبة (Playing)',
+    cardHeader: 'يلعب لعبة',
+    shortVerb: 'يلعب',
+  },
+  3: {
+    label: 'يشاهد (Watching)',
+    cardHeader: 'يشاهد',
+    shortVerb: 'يشاهد',
+  },
+  2: {
+    label: 'يستمع إلى (Listening)',
+    cardHeader: 'يستمع إلى',
+    shortVerb: 'يستمع',
+  },
+  5: {
+    label: 'يتنافس في (Competing)',
+    cardHeader: 'يتنافس في',
+    shortVerb: 'يتنافس',
+  },
+};
+
+export const GALLERY_ARTWORK = [
+  {
+    label: 'سهرة قيمنق',
+    path: '/src/assets/images/preset_gaming_night_1797000079599.jpg',
+  },
+  {
+    label: 'سينما ومشاهدة',
+    path: '/src/assets/images/preset_watching_cinema_1797000079052.jpg',
+  },
+  {
+    label: 'استوديو برمجة',
+    path: '/src/assets/images/preset_coding_studio_1797000079210.jpg',
+  },
+  {
+    label: 'موسيقى فينيل',
+    path: '/src/assets/images/preset_music_lofi_1797000079701.jpg',
+  },
+];
+
+export const PARTY_EMOJI_OPTIONS: { emoji: string; label: string }[] = [
+  { emoji: '', label: 'فريق (افتراضي)' },
+  { emoji: '🎬', label: 'فيديو / حلقة' },
+  { emoji: '📹', label: 'محاضرة / تسجيل' },
+  { emoji: '📺', label: 'مشاهدة / كورس' },
+  { emoji: '🎓', label: 'كورس / دراسة' },
+  { emoji: '🏫', label: 'كلاس / صف' },
+  { emoji: '📚', label: 'دروس / كتب' },
+  { emoji: '📖', label: 'مذاكرة / قراءة' },
+  { emoji: '📝', label: 'ملخص / واجب' },
+  { emoji: '💻', label: 'برمجة / تطبيق' },
+  { emoji: '🧠', label: 'تركيز / تعلّم' },
+  { emoji: '🎧', label: 'صوتيات / شرح' },
+  { emoji: '🎮', label: 'قيمنق / جولة' },
+  { emoji: '☕', label: 'جلسة / قهوة' },
+  { emoji: '🔥', label: 'تحدي / سلسلة' },
+  { emoji: '✅', label: 'مهام / إنجاز' },
+];
+
+export function isSafeDisplayUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/src/assets/images/') && !trimmed.includes('..')) {
+    return true;
+  }
+  if (/^\/api\/uploads\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isImageUrl(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.startsWith('/src/assets/images/') ||
+    trimmed.startsWith('/api/uploads/') ||
+    /^https?:\/\//i.test(trimmed)
+  );
+}
+
+export function toDatetimeLocalValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+export interface ComputedDuration {
+  visible: boolean;
+  isCountdown: boolean;
+  clockText: string;
+  arabicSummary: string;
+  unixStart: number | null;
+  unixEnd: number | null;
+  totalSeconds: number;
+}
+
+export function computeActiveDuration(
+  preset: ActivityPreset,
+  activeStartedAtMs: number | null,
+  nowMs: number,
+): ComputedDuration {
+  if (preset.timestampMode === 'none') {
+    return {
+      visible: false,
+      isCountdown: false,
+      clockText: '',
+      arabicSummary: 'العداد مخفي',
+      unixStart: null,
+      unixEnd: null,
+      totalSeconds: 0,
+    };
+  }
+
+  if (preset.timestampMode === 'countdown') {
+    const parsedEnd = preset.customEndIso ? Date.parse(preset.customEndIso) : NaN;
+    const targetEnd = Number.isNaN(parsedEnd) ? nowMs + 3600 * 1000 : parsedEnd;
+    const diffSec = Math.max(0, Math.floor((targetEnd - nowMs) / 1000));
+    return {
+      visible: true,
+      isCountdown: true,
+      clockText: `${formatClock(diffSec)} متبقية`,
+      arabicSummary: formatArabicDuration(diffSec, true),
+      unixStart: Math.floor((activeStartedAtMs ?? nowMs) / 1000),
+      unixEnd: Math.floor(targetEnd / 1000),
+      totalSeconds: diffSec,
+    };
+  }
+
+  if (preset.timestampMode === 'cumulative') {
+    const baseSec = Math.max(0, Math.floor(Number(preset.accumulatedSeconds) || 0));
+    const runningDelta =
+      activeStartedAtMs !== null ? Math.max(0, Math.floor((nowMs - activeStartedAtMs) / 1000)) : 0;
+    const totalSec = baseSec + runningDelta;
+    const effectiveStartSec = Math.floor((activeStartedAtMs ?? nowMs) / 1000) - baseSec;
+    return {
+      visible: true,
+      isCountdown: false,
+      clockText: `${formatClock(totalSec)} ${activeStartedAtMs !== null ? 'منقضية' : 'إجمالي'}`,
+      arabicSummary: formatArabicDuration(totalSec, false),
+      unixStart: effectiveStartSec,
+      unixEnd: null,
+      totalSeconds: totalSec,
+    };
+  }
+
+  let startMs = activeStartedAtMs ?? nowMs;
+  if (preset.timestampMode === 'custom_start' && preset.customStartIso) {
+    const parsed = Date.parse(preset.customStartIso);
+    if (!Number.isNaN(parsed)) {
+      startMs = parsed;
+    }
+  }
+
+  const diffSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  return {
+    visible: true,
+    isCountdown: false,
+    clockText: `${formatClock(diffSec)} منقضية`,
+    arabicSummary: formatArabicDuration(diffSec, false),
+    unixStart: Math.floor(startMs / 1000),
+    unixEnd: null,
+    totalSeconds: diffSec,
+  };
+}
+
+function formatClock(totalSeconds: number): string {
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+
+  if (days > 0) {
+    const totalHours = days * 24 + hours;
+    return `${pad(totalHours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  if (hours > 0) {
+    return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  return `${pad(minutes)}:${pad(seconds)}`;
+}
+
+function formatArabicDuration(totalSeconds: number, remaining: boolean): string {
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} يوم`);
+  if (hours > 0) parts.push(`${hours} ساعة`);
+  if (minutes > 0) parts.push(`${minutes} دقيقة`);
+  if (parts.length === 0 || (days === 0 && hours === 0)) {
+    parts.push(`${seconds} ثانية`);
+  }
+
+  const prefix = remaining ? 'المتبقي: ' : 'المدة المحتسبة: ';
+  return `${prefix}${parts.join(' و ')}`;
+}
+
+export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: string): string {
+  const clientId = preset.applicationId.trim() || fallbackAppId.trim() || 'YOUR_DISCORD_APPLICATION_ID';
+
+  const activity: Record<string, unknown> = {
+    type: preset.activityType,
+  };
+  if (preset.details.trim()) activity['details'] = preset.details.trim();
+  const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);
+  const rawState = preset.state.trim();
+  if (preset.partyEnabled && preset.partyMax >= 1 && customEmoji) {
+    const badge = `${customEmoji} (${preset.partySize}/${preset.partyMax})`;
+    activity['state'] = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
+  } else if (rawState) {
+    activity['state'] = rawState;
+  }
+
+  let timestampCode = '';
+  if (preset.timestampMode === 'now') {
+    timestampCode = 'activity.timestamps = { start: Math.floor(Date.now() / 1000) };';
+  } else if (preset.timestampMode === 'cumulative') {
+    const accumSec = Math.max(0, Math.floor(Number(preset.accumulatedSeconds) || 0));
+    timestampCode = `activity.timestamps = { start: Math.floor(Date.now() / 1000) - ${accumSec} };`;
+  } else if (preset.timestampMode === 'custom_start' && preset.customStartIso) {
+    const startSec = Math.floor(Date.parse(preset.customStartIso) / 1000);
+    if (!Number.isNaN(startSec)) {
+      timestampCode = `activity.timestamps = { start: ${startSec} };`;
+    }
+  } else if (preset.timestampMode === 'countdown' && preset.customEndIso) {
+    const endSec = Math.floor(Date.parse(preset.customEndIso) / 1000);
+    if (!Number.isNaN(endSec)) {
+      timestampCode = `activity.timestamps = { start: Math.floor(Date.now() / 1000), end: ${endSec} };`;
+    }
+  }
+
+  const assets: Record<string, string> = {};
+  if (preset.largeImage.trim() && !preset.largeImage.startsWith('/src/')) {
+    assets['large_image'] = preset.largeImage.trim();
+  }
+  if (preset.largeText.trim()) assets['large_text'] = preset.largeText.trim();
+  if (preset.smallImage.trim() && !preset.smallImage.startsWith('/src/')) {
+    assets['small_image'] = preset.smallImage.trim();
+  }
+  if (preset.smallText.trim()) assets['small_text'] = preset.smallText.trim();
+  if (Object.keys(assets).length > 0) activity['assets'] = assets;
+
+  if (preset.partyEnabled && preset.partyMax >= 1 && !customEmoji) {
+    activity['party'] = {
+      id: `party_${preset.id.slice(0, 12)}`,
+      size: [preset.partySize, preset.partyMax],
+    };
+  }
+
+  const validButtons = preset.buttons
+    .filter((b) => b.label.trim() && /^https?:\/\//i.test(b.url.trim()))
+    .slice(0, 2);
+  if (validButtons.length > 0) {
+    activity['buttons'] = validButtons;
+  }
+
+  return `#!/usr/bin/env node
+// مشغّل نشاط ديسكورد المحلي — يعمل مباشرة على جهازك بدون تثبيت أي حزم خارجية
+// التشغيل: node discord-presence-runner.mjs
+import crypto from 'node:crypto';
+import net from 'node:net';
+import path from 'node:path';
+
+const CLIENT_ID = ${JSON.stringify(clientId)};
+const activity = ${JSON.stringify(activity, null, 2)};
+${timestampCode}
+
+function encode(op, payload) {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8');
+  const header = Buffer.alloc(8);
+  header.writeInt32LE(op, 0);
+  header.writeInt32LE(data.length, 4);
+  return Buffer.concat([header, data]);
+}
+
+function getPipes() {
+  if (process.platform === 'win32') {
+    return Array.from({ length: 10 }, (_, i) => \`\\\\\\\\?\\\\pipe\\\\discord-ipc-\${i}\`);
+  }
+  const dirs = [process.env.XDG_RUNTIME_DIR, process.env.TMPDIR, '/tmp'].filter(Boolean);
+  return dirs.flatMap((d) => Array.from({ length: 10 }, (_, i) => path.join(d, \`discord-ipc-\${i}\`)));
+}
+
+async function connect() {
+  for (const pipe of getPipes()) {
+    try {
+      const sock = await new Promise((resolve, reject) => {
+        const s = net.createConnection(pipe);
+        s.once('connect', () => resolve(s));
+        s.once('error', reject);
+      });
+      return sock;
+    } catch {}
+  }
+  throw new Error('لم يتم العثور على تطبيق Discord Desktop مفتوحاً على الجهاز.');
+}
+
+const sock = await connect();
+console.log('تم الاتصال بتطبيق ديسكورد المحلي بنجاح.');
+sock.write(encode(0, { v: 1, client_id: CLIENT_ID }));
+
+let buf = Buffer.alloc(0);
+sock.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  while (buf.length >= 8) {
+    const op = buf.readInt32LE(0);
+    const len = buf.readInt32LE(4);
+    if (buf.length < 8 + len) break;
+    const msg = JSON.parse(buf.subarray(8, 8 + len).toString('utf8'));
+    buf = buf.subarray(8 + len);
+    if (op === 1 && msg.evt === 'READY') {
+      sock.write(encode(1, { cmd: 'SET_ACTIVITY', args: { pid: process.pid, activity }, nonce: crypto.randomUUID() }));
+      console.log('تم تفعيل النشاط بنجاح! أبقِ هذه النافذة مفتوحة لاستمرار النشاط (Ctrl+C للإيقاف).');
+    } else if (op === 3) {
+      sock.write(encode(4, msg));
+    }
+  }
+});
+`;
+}

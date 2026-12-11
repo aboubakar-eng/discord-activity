@@ -1,0 +1,307 @@
+import { useMemo, useState } from 'react';
+import { Clock, ExternalLink, Gamepad2, Headphones, Trophy, Tv } from 'lucide-react';
+import type { ActivityPreset, DiscordUserProfile } from '../types/presence';
+import {
+  ACTIVITY_TYPE_META,
+  computeActiveDuration,
+  isImageUrl,
+  isSafeDisplayUrl,
+} from '../lib/presenceUtils';
+import { PartyCounterIcon, PartyEmojiPicker } from './PartyEmojiPicker';
+
+export type EditableCardField =
+  | 'header'
+  | 'presetName'
+  | 'appName'
+  | 'details'
+  | 'state'
+  | 'time'
+  | 'image'
+  | 'buttons';
+
+interface DiscordPreviewCardProps {
+  preset: ActivityPreset;
+  user: DiscordUserProfile | null;
+  isLiveActive: boolean;
+  ipcConnected: boolean;
+  activeStartedAt: number | null;
+  nowMs: number;
+  onSelectField?: (field: EditableCardField) => void;
+  onChangePartyEmoji?: (emoji: string) => void;
+}
+
+export function DiscordPreviewCard({
+  preset,
+  user,
+  isLiveActive,
+  ipcConnected,
+  activeStartedAt,
+  nowMs,
+  onSelectField,
+  onChangePartyEmoji,
+}: DiscordPreviewCardProps) {
+  const [brokenLargeUrl, setBrokenLargeUrl] = useState<string | null>(null);
+  const [brokenSmallUrl, setBrokenSmallUrl] = useState<string | null>(null);
+  const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
+
+  const typeMeta = ACTIVITY_TYPE_META[preset.activityType] ?? ACTIVITY_TYPE_META[0];
+  const headerLabel = preset.customHeader?.trim() || typeMeta.cardHeader;
+
+  const duration = useMemo(
+    () => computeActiveDuration(preset, activeStartedAt, nowMs),
+    [preset, activeStartedAt, nowMs],
+  );
+
+  const displayName = user?.globalName || 'حسابك في ديسكورد';
+  const username = user?.username || 'local_player';
+  const bannerColor = user?.bannerColor || '#4752C4';
+  const safeAvatarUrl =
+    user?.avatarUrl && isSafeDisplayUrl(user.avatarUrl) && brokenAvatarUrl !== user.avatarUrl
+      ? user.avatarUrl
+      : null;
+
+  const canRenderLargeImg =
+    isImageUrl(preset.largeImage) &&
+    isSafeDisplayUrl(preset.largeImage) &&
+    brokenLargeUrl !== preset.largeImage;
+  const canRenderSmallImg =
+    isImageUrl(preset.smallImage) &&
+    isSafeDisplayUrl(preset.smallImage) &&
+    brokenSmallUrl !== preset.smallImage;
+
+  const validButtons = preset.buttons.filter((b) => b.label.trim().length > 0).slice(0, 2);
+
+  const ActivityIcon =
+    preset.activityType === 3
+      ? Tv
+      : preset.activityType === 2
+        ? Headphones
+        : preset.activityType === 5
+          ? Trophy
+          : Gamepad2;
+
+  const clickableClass = onSelectField
+    ? 'rounded px-1 -mx-1 hover:bg-white/[0.08] transition-colors cursor-pointer text-right'
+    : 'text-right';
+
+  return (
+    <div className="bg-[#111214] border border-white/[0.08] rounded-2xl">
+      {/* Clean Banner */}
+      <div
+        className="h-20 rounded-t-2xl"
+        style={{
+          background: `linear-gradient(135deg, ${bannerColor} 0%, #1E1F22 100%)`,
+        }}
+      />
+
+      {/* Profile + Activity Body */}
+      <div className="px-5 pb-5">
+        <div className="relative -mt-10 mb-3 flex items-end justify-between">
+          <div className="relative w-[74px] h-[74px] rounded-full bg-[#111214] p-1">
+            {safeAvatarUrl ? (
+              <img
+                src={safeAvatarUrl}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                onError={() => setBrokenAvatarUrl(safeAvatarUrl)}
+                className="w-full h-full rounded-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full rounded-full bg-[#5865F2] flex items-center justify-center text-white font-bold text-xl">
+                {displayName.slice(0, 1).toUpperCase()}
+              </div>
+            )}
+            <span
+              className="absolute bottom-1 left-1 w-4 h-4 rounded-full border-[3px] border-[#111214] bg-[#23A55A]"
+              aria-hidden="true"
+            />
+          </div>
+
+          <span
+            className={`text-xs font-medium pb-1 ${
+              isLiveActive && ipcConnected
+                ? 'text-[#23A55A]'
+                : isLiveActive
+                  ? 'text-[#F0B232]'
+                  : 'text-[#949BA4]'
+            }`}
+          >
+            {isLiveActive && ipcConnected
+              ? 'شغّال في ديسكورد'
+              : isLiveActive
+                ? 'بالمعاينة فقط (شغّله على جهازك)'
+                : 'اضغط أي عنصر لتعديله'}
+          </span>
+        </div>
+
+        {/* User Identity */}
+        <div className="mb-4">
+          <h3 className="text-[17px] font-bold text-[#F2F3F5] leading-tight truncate">
+            {displayName}
+          </h3>
+          <p dir="ltr" className="text-xs text-[#B5BAC1] font-mono mt-0.5 text-right">
+            @{username}
+          </p>
+        </div>
+
+        <div className="h-px bg-white/[0.08] my-4" />
+
+        {/* Activity Header Row (Both clickable to edit) */}
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <button
+            type="button"
+            onClick={() => onSelectField?.('header')}
+            className={`text-xs font-semibold text-[#F2F3F5] ${clickableClass}`}
+          >
+            {headerLabel}
+          </button>
+
+          {preset.presetName.trim() && (
+            <button
+              type="button"
+              onClick={() => onSelectField?.('presetName')}
+              className={`text-xs text-[#949BA4] truncate max-w-[170px] ${clickableClass}`}
+            >
+              {preset.presetName}
+            </button>
+          )}
+        </div>
+
+        {/* Main Activity Row */}
+        <div className="flex items-start gap-3.5">
+          {/* Artwork (Clickable) */}
+          <button
+            type="button"
+            onClick={() => onSelectField?.('image')}
+            title="تعديل الصورة"
+            className="relative shrink-0 group cursor-pointer focus-visible:outline-2 focus-visible:outline-[#5865F2] rounded-xl"
+          >
+            <div className="w-[76px] h-[76px] rounded-xl overflow-hidden bg-[#1E1F22] border border-white/[0.08] group-hover:border-[#5865F2] transition-colors flex items-center justify-center">
+              {canRenderLargeImg ? (
+                <img
+                  key={preset.largeImage}
+                  src={preset.largeImage}
+                  alt={preset.largeText || preset.appName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setBrokenLargeUrl(preset.largeImage)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <ActivityIcon className="w-6 h-6 text-[#B5BAC1]" />
+              )}
+            </div>
+
+            {preset.largeText.trim() && (
+              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute -top-8 right-1/2 translate-x-1/2 bg-[#0B0C0E] text-[#F2F3F5] text-[11px] px-2.5 py-1 rounded-md border border-white/10 whitespace-nowrap z-10">
+                {preset.largeText}
+              </span>
+            )}
+
+            {(preset.smallImage.trim() || preset.smallText.trim()) && (
+              <span className="absolute -bottom-1.5 -left-1.5 w-6 h-6 rounded-full bg-[#111214] p-0.5 flex items-center justify-center">
+                {canRenderSmallImg ? (
+                  <img
+                    key={preset.smallImage}
+                    src={preset.smallImage}
+                    alt={preset.smallText || 'أيقونة مصغرة'}
+                    referrerPolicy="no-referrer"
+                    onError={() => setBrokenSmallUrl(preset.smallImage)}
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="w-full h-full rounded-full bg-[#5865F2] flex items-center justify-center">
+                    <ActivityIcon className="w-3 h-3 text-white" />
+                  </span>
+                )}
+              </span>
+            )}
+          </button>
+
+          {/* Editable Text Lines */}
+          <div className="min-w-0 flex-1 flex flex-col items-start space-y-0.5">
+            <button
+              type="button"
+              onClick={() => onSelectField?.('appName')}
+              className={`max-w-full text-sm font-bold text-[#F2F3F5] truncate ${clickableClass}`}
+            >
+              {preset.appName.trim() || 'اسم اللعبة أو النشاط'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectField?.('details')}
+              className={`max-w-full text-[13px] truncate ${
+                preset.details.trim() ? 'text-[#DBDEE1]' : 'text-[#6D7380]'
+              } ${clickableClass}`}
+            >
+              {preset.details.trim() || 'أضف وصفاً للنشاط...'}
+            </button>
+
+            {(preset.state.trim() || preset.partyEnabled) && (
+              <div className="max-w-full text-[13px] text-[#B5BAC1] inline-flex items-center gap-1.5">
+                {preset.state.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectField?.('state')}
+                    className={`truncate ${clickableClass}`}
+                  >
+                    {preset.state}
+                  </button>
+                )}
+                {preset.partyEnabled && (
+                  <span className="inline-flex items-center gap-1 text-[#949BA4] shrink-0 tabular-nums">
+                    {onChangePartyEmoji ? (
+                      <PartyEmojiPicker
+                        value={preset.partyEmoji || ''}
+                        onChange={onChangePartyEmoji}
+                        compact
+                        align="right"
+                      />
+                    ) : (
+                      <PartyCounterIcon value={preset.partyEmoji} className="w-3.5 h-3.5" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSelectField?.('state')}
+                      className={clickableClass}
+                    >
+                      ({preset.partySize} من {preset.partyMax})
+                    </button>
+                  </span>
+                )}
+              </div>
+            )}
+
+            {duration.visible && (
+              <button
+                type="button"
+                onClick={() => onSelectField?.('time')}
+                className={`text-xs font-mono tabular-nums text-[#23A55A] pt-1 inline-flex items-center gap-1.5 ${clickableClass}`}
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>{duration.clockText}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        {validButtons.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {validButtons.map((btn, index) => (
+              <button
+                key={`${btn.label}-${index}`}
+                type="button"
+                onClick={() => onSelectField?.('buttons')}
+                className="w-full py-2.5 px-3 rounded-lg bg-[#2B2D31] hover:bg-[#35373C] text-[#F2F3F5] text-xs font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <span className="truncate">{btn.label}</span>
+                <ExternalLink className="w-3.5 h-3.5 text-[#949BA4] shrink-0" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

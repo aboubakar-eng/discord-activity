@@ -1,0 +1,22 @@
+{
+  "appId": "com.presencestudio.discord",
+  "productName": "Presence Studio",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "win": {
+    "signAndEditExecutable": false,
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "artifactName": "Presence-Studio.exe"
+  }
+}

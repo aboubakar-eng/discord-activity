@@ -56,36 +56,78 @@ export function detectImageType(buf: Buffer): ValidatedImage | null {
   return null;
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 6000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryUploadCatbox(buf: Buffer, filename: string, mime: string): Promise<string | null> {
+  const form = new FormData();
+  form.append('reqtype', 'fileupload');
+  form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+  const resp = await fetchWithTimeout('https://catbox.moe/user/api.php', { method: 'POST', body: form });
+  if (!resp.ok) return null;
+  const text = (await resp.text()).trim();
+  return /^https:\/\/files\.catbox\.moe\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
+}
+
+async function tryUploadUguu(buf: Buffer, filename: string, mime: string): Promise<string | null> {
+  const form = new FormData();
+  form.append('files[]', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+  const resp = await fetchWithTimeout('https://uguu.se/upload', { method: 'POST', body: form });
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as { files?: { url?: string }[] };
+  const url = String(data?.files?.[0]?.url || '').trim();
+  return /^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(url) ? url : null;
+}
+
+async function tryUpload0x0(buf: Buffer, filename: string, mime: string): Promise<string | null> {
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+  const resp = await fetchWithTimeout('https://0x0.st', {
+    method: 'POST',
+    body: form,
+    headers: { 'User-Agent': 'PresenceStudio/1.0' },
+  });
+  if (!resp.ok) return null;
+  const text = (await resp.text()).trim();
+  return /^https:\/\/0x0\.st\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
+}
+
+async function tryUploadLitterbox(buf: Buffer, filename: string, mime: string): Promise<string | null> {
+  const form = new FormData();
+  form.append('reqtype', 'fileupload');
+  form.append('time', '72h');
+  form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+  const resp = await fetchWithTimeout('https://litterbox.catbox.moe/resources/internals/api.php', {
+    method: 'POST',
+    body: form,
+  });
+  if (!resp.ok) return null;
+  const text = (await resp.text()).trim();
+  return /^https:\/\/litter\.catbox\.moe\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
+}
+
 async function uploadToPublicCdn(
   buf: Buffer,
   filename: string,
   mime: string,
 ): Promise<string | null> {
-  try {
-    const form = new FormData();
-    form.append('reqtype', 'fileupload');
-    form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
+  const providers = [tryUploadCatbox, tryUploadUguu, tryUpload0x0, tryUploadLitterbox];
+  for (const upload of providers) {
     try {
-      const resp = await fetch('https://catbox.moe/user/api.php', {
-        method: 'POST',
-        body: form,
-        signal: controller.signal,
-      });
-      if (!resp.ok) return null;
-      const text = (await resp.text()).trim();
-      if (/^https:\/\/files\.catbox\.moe\/[a-zA-Z0-9._-]+$/.test(text)) {
-        return text;
-      }
-      return null;
-    } finally {
-      clearTimeout(timer);
+      const url = await upload(buf, filename, mime);
+      if (url) return url;
+    } catch {
+      // Try next public CDN provider
     }
-  } catch {
-    return null;
   }
+  return null;
 }
 
 export async function saveUploadedImage(buf: Buffer): Promise<{

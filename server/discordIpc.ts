@@ -46,9 +46,16 @@ function encodeFrame(op: number, payload: unknown): Buffer {
   return Buffer.concat([header, data]);
 }
 
+function isValidDiscordAsset(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('/')) return false;
+  return /^https?:\/\//i.test(trimmed) || /^[a-zA-Z0-9_-]{1,64}$/.test(trimmed);
+}
+
 function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: number) {
   const activity: Record<string, unknown> = {
     type: preset.activityType,
+    instance: false,
   };
 
   if (preset.details.trim()) {
@@ -56,11 +63,15 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
   }
   const rawState = preset.state.trim();
   const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);
+  const shouldEmbedCounterInState =
+    preset.partyEnabled &&
+    preset.partyMax >= 1 &&
+    (Boolean(customEmoji) || preset.activityType !== 0);
 
-  if (preset.partyEnabled && preset.partyMax >= 1 && customEmoji) {
+  if (shouldEmbedCounterInState) {
     const clampedMax = Math.max(1, Math.min(999, Math.floor(preset.partyMax)));
     const clampedSize = Math.max(1, Math.min(clampedMax, Math.floor(preset.partySize)));
-    const badge = `${customEmoji} (${clampedSize}/${clampedMax})`;
+    const badge = customEmoji ? `${customEmoji} (${clampedSize}/${clampedMax})` : `(${clampedSize}/${clampedMax})`;
     activity['state'] = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
   } else if (rawState) {
     activity['state'] = rawState.slice(0, 128);
@@ -87,15 +98,15 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
     }
   }
 
-  // Assets (Discord accepts https:// URLs or Developer Portal asset keys)
+  // Assets (Discord ONLY accepts public https:// URLs or Developer Portal asset keys — never local / paths)
   const assets: Record<string, string> = {};
-  if (preset.largeImage.trim() && !preset.largeImage.startsWith('/src/')) {
+  if (isValidDiscordAsset(preset.largeImage)) {
     assets['large_image'] = preset.largeImage.trim().slice(0, 256);
   }
   if (preset.largeText.trim()) {
     assets['large_text'] = preset.largeText.trim().slice(0, 128);
   }
-  if (preset.smallImage.trim() && !preset.smallImage.startsWith('/src/')) {
+  if (isValidDiscordAsset(preset.smallImage)) {
     assets['small_image'] = preset.smallImage.trim().slice(0, 256);
   }
   if (preset.smallText.trim()) {
@@ -105,8 +116,8 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
     activity['assets'] = assets;
   }
 
-  // Party (use native Discord party when no custom emoji is chosen)
-  if (preset.partyEnabled && preset.partyMax >= 1 && !customEmoji) {
+  // Native Discord party only renders for Playing (type 0) when no custom emoji is chosen
+  if (preset.partyEnabled && preset.partyMax >= 1 && !shouldEmbedCounterInState) {
     const clampedMax = Math.max(1, Math.min(999, Math.floor(preset.partyMax)));
     const clampedSize = Math.max(1, Math.min(clampedMax, Math.floor(preset.partySize)));
     activity['party'] = {

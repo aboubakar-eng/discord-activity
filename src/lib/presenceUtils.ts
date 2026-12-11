@@ -224,12 +224,20 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
 
   const activity: Record<string, unknown> = {
     type: preset.activityType,
+    instance: false,
   };
   if (preset.details.trim()) activity['details'] = preset.details.trim();
   const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);
   const rawState = preset.state.trim();
-  if (preset.partyEnabled && preset.partyMax >= 1 && customEmoji) {
-    const badge = `${customEmoji} (${preset.partySize}/${preset.partyMax})`;
+  const shouldEmbedCounterInState =
+    preset.partyEnabled &&
+    preset.partyMax >= 1 &&
+    (Boolean(customEmoji) || preset.activityType !== 0);
+
+  if (shouldEmbedCounterInState) {
+    const badge = customEmoji
+      ? `${customEmoji} (${preset.partySize}/${preset.partyMax})`
+      : `(${preset.partySize}/${preset.partyMax})`;
     activity['state'] = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
   } else if (rawState) {
     activity['state'] = rawState;
@@ -253,18 +261,23 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
     }
   }
 
+  const isDiscordAsset = (val: string) => {
+    const t = val.trim();
+    return Boolean(t && !t.startsWith('/') && (/^https?:\/\//i.test(t) || /^[a-zA-Z0-9_-]{1,64}$/.test(t)));
+  };
+
   const assets: Record<string, string> = {};
-  if (preset.largeImage.trim() && !preset.largeImage.startsWith('/src/')) {
+  if (isDiscordAsset(preset.largeImage)) {
     assets['large_image'] = preset.largeImage.trim();
   }
   if (preset.largeText.trim()) assets['large_text'] = preset.largeText.trim();
-  if (preset.smallImage.trim() && !preset.smallImage.startsWith('/src/')) {
+  if (isDiscordAsset(preset.smallImage)) {
     assets['small_image'] = preset.smallImage.trim();
   }
   if (preset.smallText.trim()) assets['small_text'] = preset.smallText.trim();
   if (Object.keys(assets).length > 0) activity['assets'] = assets;
 
-  if (preset.partyEnabled && preset.partyMax >= 1 && !customEmoji) {
+  if (preset.partyEnabled && preset.partyMax >= 1 && !shouldEmbedCounterInState) {
     activity['party'] = {
       id: `party_${preset.id.slice(0, 12)}`,
       size: [preset.partySize, preset.partyMax],

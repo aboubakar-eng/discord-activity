@@ -146,21 +146,31 @@ export function DiscordPreviewCard({
 
         <div className="h-px bg-white/[0.08] my-4" />
 
-        {/* Activity Header Row (Both clickable to edit) */}
+        {/* Activity Header Row (Matches real Discord: Watching/Listening puts app name in header) */}
         <div className="flex items-center justify-between gap-2 mb-3">
-          <button
-            type="button"
-            onClick={() => onSelectField?.('header')}
-            className={`text-xs font-semibold text-[#F2F3F5] ${clickableClass}`}
-          >
-            {headerLabel}
-          </button>
+          {preset.activityType === 3 || preset.activityType === 2 ? (
+            <button
+              type="button"
+              onClick={() => onSelectField?.('appName')}
+              className={`text-xs font-semibold text-[#F2F3F5] truncate ${clickableClass}`}
+            >
+              {headerLabel} {preset.appName.trim() || 'اسم تطبيق ديسكورد'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onSelectField?.('header')}
+              className={`text-xs font-semibold text-[#F2F3F5] ${clickableClass}`}
+            >
+              {headerLabel}
+            </button>
+          )}
 
           {preset.presetName.trim() && (
             <button
               type="button"
               onClick={() => onSelectField?.('presetName')}
-              className={`text-xs text-[#949BA4] truncate max-w-[170px] ${clickableClass}`}
+              className={`text-xs text-[#949BA4] truncate max-w-[140px] shrink-0 ${clickableClass}`}
             >
               {preset.presetName}
             </button>
@@ -217,25 +227,39 @@ export function DiscordPreviewCard({
             )}
           </button>
 
-          {/* Editable Text Lines */}
+          {/* Editable Text Lines (Mirrors real Discord line hierarchy) */}
           <div className="min-w-0 flex-1 flex flex-col items-start space-y-0.5">
-            <button
-              type="button"
-              onClick={() => onSelectField?.('appName')}
-              className={`max-w-full text-sm font-bold text-[#F2F3F5] truncate ${clickableClass}`}
-            >
-              {preset.appName.trim() || 'اسم اللعبة أو النشاط'}
-            </button>
+            {preset.activityType === 3 || preset.activityType === 2 ? (
+              <button
+                type="button"
+                onClick={() => onSelectField?.('details')}
+                className={`max-w-full text-sm font-bold truncate ${
+                  preset.details.trim() ? 'text-[#F2F3F5]' : 'text-[#6D7380]'
+                } ${clickableClass}`}
+              >
+                {preset.details.trim() || 'أضف عنواناً للنشاط (الوصف)...'}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectField?.('appName')}
+                  className={`max-w-full text-sm font-bold text-[#F2F3F5] truncate ${clickableClass}`}
+                >
+                  {preset.appName.trim() || 'اسم اللعبة أو النشاط'}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onSelectField?.('details')}
-              className={`max-w-full text-[13px] truncate ${
-                preset.details.trim() ? 'text-[#DBDEE1]' : 'text-[#6D7380]'
-              } ${clickableClass}`}
-            >
-              {preset.details.trim() || 'أضف وصفاً للنشاط...'}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectField?.('details')}
+                  className={`max-w-full text-[13px] truncate ${
+                    preset.details.trim() ? 'text-[#DBDEE1]' : 'text-[#6D7380]'
+                  } ${clickableClass}`}
+                >
+                  {preset.details.trim() || 'أضف وصفاً للنشاط...'}
+                </button>
+              </>
+            )}
 
             {(preset.state.trim() || preset.partyEnabled) && (
               <div className="max-w-full text-[13px] text-[#B5BAC1] inline-flex items-center gap-1.5">

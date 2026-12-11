@@ -67,11 +67,20 @@ export function PresetEditor({
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
       });
-      const data = (await resp.json()) as { url?: string; error?: string };
+      const data = (await resp.json()) as {
+        url?: string;
+        hostedPublicly?: boolean;
+        error?: string;
+      };
       if (!resp.ok || !data.url) {
         throw new Error(data.error || 'تعذّر رفع الصورة.');
       }
       onChange({ ...draft, [slot]: data.url });
+      if (data.hostedPublicly === false) {
+        setUploadError(
+          'تم حفظ الصورة للمعاينة فقط؛ تعذّر رفعها لرابط عام ليقرأها ديسكورد. أعد المحاولة أو الصق رابط صورة مباشر (https://...).',
+        );
+      }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'تعذّر رفع الصورة.');
     } finally {
@@ -198,6 +207,9 @@ export function PresetEditor({
               placeholder="Valorant Ranked"
               className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
             />
+            <p className="text-[11px] text-[#7F8694]">
+              في ديسكورد يظهر اسم تطبيقك من بوابة المطورين (غيّر الاسم هناك ليطابق هذا الحقل).
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -491,6 +503,12 @@ export function PresetEditor({
         {uploadError && (
           <p role="alert" className="text-xs text-[#FCA5A5]">
             {uploadError}
+          </p>
+        )}
+
+        {!uploadError && draft.largeImage.trim().startsWith('/') && (
+          <p className="text-[11px] text-[#F0B232]">
+            هذه الصورة محلية (تظهر بالمعاينة فقط). لظهورها في ديسكورد أعد رفعها أو الصق رابط صورة مباشر (https://...).
           </p>
         )}
       </section>

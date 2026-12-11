@@ -39,19 +39,31 @@ function encodeFrame(op, payload) {
   return Buffer.concat([header, data]);
 }
 
+function isValidDiscordAsset(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('/')) return false;
+  return /^https?:\/\//i.test(trimmed) || /^[a-zA-Z0-9_-]{1,64}$/.test(trimmed);
+}
+
 function buildActivityPayload(preset, activatedAtMs) {
-  const activity = { type: Number(preset.activityType) || 0 };
+  const actType = Number(preset.activityType) || 0;
+  const activity = { type: actType, instance: false };
   if (preset.details && preset.details.trim()) activity.details = preset.details.trim().slice(0, 128);
   const rawState = preset.state && typeof preset.state === 'string' ? preset.state.trim() : '';
   const customEmoji =
     preset.partyEmoji && typeof preset.partyEmoji === 'string'
       ? preset.partyEmoji.trim().slice(0, 8)
       : '';
+  const shouldEmbedCounterInState =
+    Boolean(preset.partyEnabled) &&
+    Number(preset.partyMax) >= 1 &&
+    (Boolean(customEmoji) || actType !== 0);
 
-  if (preset.partyEnabled && Number(preset.partyMax) >= 1 && customEmoji) {
+  if (shouldEmbedCounterInState) {
     const max = Math.max(1, Math.min(999, Math.floor(Number(preset.partyMax))));
     const size = Math.max(1, Math.min(max, Math.floor(Number(preset.partySize) || 1)));
-    const badge = `${customEmoji} (${size}/${max})`;
+    const badge = customEmoji ? `${customEmoji} (${size}/${max})` : `(${size}/${max})`;
     activity.state = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
   } else if (rawState) {
     activity.state = rawState.slice(0, 128);
@@ -76,17 +88,17 @@ function buildActivityPayload(preset, activatedAtMs) {
   }
 
   const assets = {};
-  if (preset.largeImage && preset.largeImage.trim() && !preset.largeImage.startsWith('/src/')) {
+  if (isValidDiscordAsset(preset.largeImage)) {
     assets.large_image = preset.largeImage.trim().slice(0, 256);
   }
   if (preset.largeText && preset.largeText.trim()) assets.large_text = preset.largeText.trim().slice(0, 128);
-  if (preset.smallImage && preset.smallImage.trim() && !preset.smallImage.startsWith('/src/')) {
+  if (isValidDiscordAsset(preset.smallImage)) {
     assets.small_image = preset.smallImage.trim().slice(0, 256);
   }
   if (preset.smallText && preset.smallText.trim()) assets.small_text = preset.smallText.trim().slice(0, 128);
   if (Object.keys(assets).length > 0) activity.assets = assets;
 
-  if (preset.partyEnabled && Number(preset.partyMax) >= 1 && !customEmoji) {
+  if (preset.partyEnabled && Number(preset.partyMax) >= 1 && !shouldEmbedCounterInState) {
     const max = Math.max(1, Math.min(999, Math.floor(Number(preset.partyMax))));
     const size = Math.max(1, Math.min(max, Math.floor(Number(preset.partySize) || 1)));
     activity.party = { id: `party_${String(preset.id || 'p').slice(0, 16)}`, size: [size, max] };
@@ -514,28 +526,70 @@ function detectImageMagic(buf) {
   return null;
 }
 
-async function uploadImageToCatbox(buf, filename, mime) {
+async function fetchWithTimeout(url, init, timeoutMs = 6000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const form = new FormData();
-    form.append('reqtype', 'fileupload');
-    form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    try {
-      const resp = await fetch('https://catbox.moe/user/api.php', {
-        method: 'POST',
-        body: form,
-        signal: controller.signal,
-      });
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function uploadImageToPublicCdn(buf, filename, mime) {
+  const providers = [
+    async () => {
+      const form = new FormData();
+      form.append('reqtype', 'fileupload');
+      form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+      const resp = await fetchWithTimeout('https://catbox.moe/user/api.php', { method: 'POST', body: form });
       if (!resp.ok) return null;
       const text = (await resp.text()).trim();
       return /^https:\/\/files\.catbox\.moe\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    return null;
+    },
+    async () => {
+      const form = new FormData();
+      form.append('files[]', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+      const resp = await fetchWithTimeout('https://uguu.se/upload', { method: 'POST', body: form });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      const url = String((data && data.files && data.files[0] && data.files[0].url) || '').trim();
+      return /^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(url) ? url : null;
+    },
+    async () => {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+      const resp = await fetchWithTimeout('https://0x0.st', {
+        method: 'POST',
+        body: form,
+        headers: { 'User-Agent': 'PresenceStudio/1.0' },
+      });
+      if (!resp.ok) return null;
+      const text = (await resp.text()).trim();
+      return /^https:\/\/0x0\.st\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
+    },
+    async () => {
+      const form = new FormData();
+      form.append('reqtype', 'fileupload');
+      form.append('time', '72h');
+      form.append('fileToUpload', new Blob([new Uint8Array(buf)], { type: mime }), filename);
+      const resp = await fetchWithTimeout('https://litterbox.catbox.moe/resources/internals/api.php', {
+        method: 'POST',
+        body: form,
+      });
+      if (!resp.ok) return null;
+      const text = (await resp.text()).trim();
+      return /^https:\/\/litter\.catbox\.moe\/[a-zA-Z0-9._-]+$/.test(text) ? text : null;
+    },
+  ];
+
+  for (const upload of providers) {
+    try {
+      const url = await upload();
+      if (url) return url;
+    } catch {}
   }
+  return null;
 }
 
 function sendJson(res, status, data) {
@@ -657,7 +711,7 @@ function startEmbeddedServer(distDir) {
           }
           fs.writeFileSync(targetPath, buf);
           const localUrl = `/api/uploads/${filename}`;
-          const publicUrl = await uploadImageToCatbox(buf, filename, detected.mime);
+          const publicUrl = await uploadImageToPublicCdn(buf, filename, detected.mime);
           sendJson(res, 200, {
             url: publicUrl || localUrl,
             localUrl,

@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ActivityButton, ActivityPreset, ActivityTypeCode, TimestampMode } from '../src/types/presence.ts';
+import type {
+  ActivityButton,
+  ActivityPreset,
+  ActivityTypeCode,
+  StatusDisplayType,
+  TimestampMode,
+} from '../src/types/presence.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const PRESETS_FILE = path.resolve(DATA_DIR, 'presets.json');
@@ -238,23 +244,32 @@ export function sanitizePresetInput(input: unknown, existingId?: string): Activi
   const appIdRaw = clampString(data['applicationId'], 24);
   const applicationId = /^\d{17,20}$/.test(appIdRaw) ? appIdRaw : '';
 
+  const rawDisplay = data['statusDisplayType'];
+  const statusDisplayType: StatusDisplayType =
+    rawDisplay === 0 || rawDisplay === 1 || rawDisplay === 2 ? rawDisplay : 2;
+
   return {
     id: existingId || `preset-${crypto.randomBytes(6).toString('hex')}`,
     presetName: clampString(data['presetName'], 64, 'نشاط جديد'),
     applicationId,
     appName: clampString(data['appName'], 64, 'Discord Activity'),
     activityType,
+    statusDisplayType,
     customHeader: clampString(data['customHeader'], 32),
     details: clampString(data['details'], 128),
+    detailsUrl: sanitizeHttpUrl(data['detailsUrl']),
     state: clampString(data['state'], 128),
+    stateUrl: sanitizeHttpUrl(data['stateUrl']),
     timestampMode,
     accumulatedSeconds,
     customStartIso: clampString(data['customStartIso'], 40),
     customEndIso: clampString(data['customEndIso'], 40),
     largeImage: sanitizeImageOrAssetKey(data['largeImage']),
     largeText: clampString(data['largeText'], 128),
+    largeUrl: sanitizeHttpUrl(data['largeUrl']),
     smallImage: sanitizeImageOrAssetKey(data['smallImage']),
     smallText: clampString(data['smallText'], 128),
+    smallUrl: sanitizeHttpUrl(data['smallUrl']),
     partyEnabled: Boolean(data['partyEnabled']),
     partyEmoji: clampString(data['partyEmoji'], 8),
     partySize,

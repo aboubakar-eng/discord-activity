@@ -46,6 +46,12 @@ function isValidDiscordAsset(raw) {
   return /^https?:\/\//i.test(trimmed) || /^[a-zA-Z0-9_-]{1,64}$/.test(trimmed);
 }
 
+function isSafeHttpUrl(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return /^https?:\/\/.+/i.test(trimmed) && trimmed.length <= 512;
+}
+
 function buildActivityPayload(preset, activatedAtMs) {
   const actType = Number(preset.activityType) || 0;
   const activity = { type: actType, instance: false };
@@ -55,7 +61,9 @@ function buildActivityPayload(preset, activatedAtMs) {
     '';
   if (effectiveDetails) {
     activity.details = effectiveDetails.slice(0, 128);
-    activity.status_display_type = 2;
+    if (isSafeHttpUrl(preset.detailsUrl)) {
+      activity.details_url = preset.detailsUrl.trim();
+    }
   }
   const rawState = preset.state && typeof preset.state === 'string' ? preset.state.trim() : '';
   const customEmoji =
@@ -74,6 +82,22 @@ function buildActivityPayload(preset, activatedAtMs) {
     activity.state = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
   } else if (rawState) {
     activity.state = rawState.slice(0, 128);
+  }
+
+  if (activity.state && isSafeHttpUrl(preset.stateUrl)) {
+    activity.state_url = preset.stateUrl.trim();
+  }
+
+  const displayType =
+    preset.statusDisplayType === 0 || preset.statusDisplayType === 1 || preset.statusDisplayType === 2
+      ? preset.statusDisplayType
+      : 2;
+  if (displayType === 2 && activity.details) {
+    activity.status_display_type = 2;
+  } else if (displayType === 1 && activity.state) {
+    activity.status_display_type = 1;
+  } else {
+    activity.status_display_type = 0;
   }
 
   if (preset.timestampMode === 'now') {
@@ -97,10 +121,16 @@ function buildActivityPayload(preset, activatedAtMs) {
   const assets = {};
   if (isValidDiscordAsset(preset.largeImage)) {
     assets.large_image = preset.largeImage.trim().slice(0, 256);
+    if (isSafeHttpUrl(preset.largeUrl)) {
+      assets.large_url = preset.largeUrl.trim();
+    }
   }
   if (preset.largeText && preset.largeText.trim()) assets.large_text = preset.largeText.trim().slice(0, 128);
   if (isValidDiscordAsset(preset.smallImage)) {
     assets.small_image = preset.smallImage.trim().slice(0, 256);
+    if (isSafeHttpUrl(preset.smallUrl)) {
+      assets.small_url = preset.smallUrl.trim();
+    }
   }
   if (preset.smallText && preset.smallText.trim()) assets.small_text = preset.smallText.trim().slice(0, 128);
   if (Object.keys(assets).length > 0) activity.assets = assets;
@@ -127,6 +157,7 @@ class DesktopDiscordIpc {
     this.socket = null;
     this.connected = false;
     this.clientId = null;
+    this.defaultClientId = null;
     this.ipcUser = null;
     this.activePresetId = null;
     this.activePresetMode = null;
@@ -338,7 +369,7 @@ class DesktopDiscordIpc {
       this.checkpointTimer = setInterval(() => this.flushCumulative(), 30000);
     }
 
-    const appId = String(preset.applicationId || '').trim() || this.clientId || '';
+    const appId = String(preset.applicationId || '').trim() || this.defaultClientId || this.clientId || '';
     if (/^\d{17,20}$/.test(appId) && (!this.connected || this.clientId !== appId)) {
       await this.connect(appId);
     }
@@ -684,7 +715,35 @@ function startEmbeddedServer(distDir) {
       if (pathname === '/api/rpc/connect' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const st = await ipcBridge.connect(body.applicationId);
+        if (st.ipcConnected && st.ipcClientId) {
+          ipcBridge.defaultClientId = st.ipcClientId;
+        }
         sendJson(res, 200, st);
+        return;
+      }
+
+      if (pathname.startsWith('/api/rpc/app-info/') && req.method === 'GET') {
+        const appId = pathname.slice('/api/rpc/app-info/'.length).trim();
+        if (!/^\d{17,20}$/.test(appId)) {
+          sendJson(res, 400, { error: 'معرّف التطبيق غير صالح.' });
+          return;
+        }
+        try {
+          const resp = await fetchWithTimeout(`https://discord.com/api/v10/applications/${appId}/rpc`, {
+            headers: { Accept: 'application/json' },
+          });
+          if (!resp.ok) {
+            sendJson(res, 404, { error: 'لم يتم العثور على تطبيق بهذا المعرّف.' });
+            return;
+          }
+          const info = await resp.json();
+          sendJson(res, 200, {
+            id: appId,
+            name: typeof info.name === 'string' ? info.name : '',
+          });
+        } catch {
+          sendJson(res, 502, { error: 'تعذّر جلب اسم التطبيق من ديسكورد.' });
+        }
         return;
       }
 

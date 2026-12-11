@@ -52,6 +52,12 @@ function isValidDiscordAsset(raw: string): boolean {
   return /^https?:\/\//i.test(trimmed) || /^[a-zA-Z0-9_-]{1,64}$/.test(trimmed);
 }
 
+function isSafeHttpUrl(raw?: string): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return /^https?:\/\/.+/i.test(trimmed) && trimmed.length <= 512;
+}
+
 function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: number) {
   const activity: Record<string, unknown> = {
     type: preset.activityType,
@@ -61,7 +67,9 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
   const effectiveDetails = preset.details.trim() || preset.appName.trim();
   if (effectiveDetails) {
     activity['details'] = effectiveDetails.slice(0, 128);
-    activity['status_display_type'] = 2;
+    if (isSafeHttpUrl(preset.detailsUrl)) {
+      activity['details_url'] = preset.detailsUrl!.trim();
+    }
   }
   const rawState = preset.state.trim();
   const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);
@@ -77,6 +85,22 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
     activity['state'] = (rawState ? `${rawState} ${badge}` : badge).slice(0, 128);
   } else if (rawState) {
     activity['state'] = rawState.slice(0, 128);
+  }
+
+  if (activity['state'] && isSafeHttpUrl(preset.stateUrl)) {
+    activity['state_url'] = preset.stateUrl!.trim();
+  }
+
+  const displayType =
+    preset.statusDisplayType === 0 || preset.statusDisplayType === 1 || preset.statusDisplayType === 2
+      ? preset.statusDisplayType
+      : 2;
+  if (displayType === 2 && activity['details']) {
+    activity['status_display_type'] = 2;
+  } else if (displayType === 1 && activity['state']) {
+    activity['status_display_type'] = 1;
+  } else {
+    activity['status_display_type'] = 0;
   }
 
   // Timestamps
@@ -104,12 +128,18 @@ function buildDiscordActivityPayload(preset: ActivityPreset, activatedAtMs: numb
   const assets: Record<string, string> = {};
   if (isValidDiscordAsset(preset.largeImage)) {
     assets['large_image'] = preset.largeImage.trim().slice(0, 256);
+    if (isSafeHttpUrl(preset.largeUrl)) {
+      assets['large_url'] = preset.largeUrl!.trim();
+    }
   }
   if (preset.largeText.trim()) {
     assets['large_text'] = preset.largeText.trim().slice(0, 128);
   }
   if (isValidDiscordAsset(preset.smallImage)) {
     assets['small_image'] = preset.smallImage.trim().slice(0, 256);
+    if (isSafeHttpUrl(preset.smallUrl)) {
+      assets['small_url'] = preset.smallUrl!.trim();
+    }
   }
   if (preset.smallText.trim()) {
     assets['small_text'] = preset.smallText.trim().slice(0, 128);

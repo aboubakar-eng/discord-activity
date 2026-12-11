@@ -225,7 +225,7 @@ export function DiscordPreviewCard({
                 onClick={() => onSelectField?.('details')}
                 className={`max-w-full text-sm font-bold truncate ${
                   preset.details.trim() ? 'text-[#F2F3F5]' : 'text-[#6D7380]'
-                } ${clickableClass}`}
+                } ${preset.detailsUrl?.trim() ? 'underline decoration-white/30 underline-offset-2' : ''} ${clickableClass}`}
               >
                 {preset.details.trim() || 'أضف عنواناً للنشاط (الوصف)...'}
               </button>
@@ -244,7 +244,7 @@ export function DiscordPreviewCard({
                   onClick={() => onSelectField?.('details')}
                   className={`max-w-full text-[13px] truncate ${
                     preset.details.trim() ? 'text-[#DBDEE1]' : 'text-[#6D7380]'
-                  } ${clickableClass}`}
+                  } ${preset.detailsUrl?.trim() ? 'underline decoration-white/30 underline-offset-2' : ''} ${clickableClass}`}
                 >
                   {preset.details.trim() || 'أضف وصفاً للنشاط...'}
                 </button>
@@ -257,7 +257,9 @@ export function DiscordPreviewCard({
                   <button
                     type="button"
                     onClick={() => onSelectField?.('state')}
-                    className={`truncate ${clickableClass}`}
+                    className={`truncate ${
+                      preset.stateUrl?.trim() ? 'underline decoration-white/30 underline-offset-2' : ''
+                    } ${clickableClass}`}
                   >
                     {preset.state}
                   </button>
@@ -315,6 +317,29 @@ export function DiscordPreviewCard({
             ))}
           </div>
         )}
+
+        {/* Member-List Mini Status Preview */}
+        {(() => {
+          const mode =
+            preset.statusDisplayType === 0 || preset.statusDisplayType === 1 || preset.statusDisplayType === 2
+              ? preset.statusDisplayType
+              : 2;
+          const summaryText =
+            mode === 2
+              ? preset.details.trim() || preset.appName.trim()
+              : mode === 1
+                ? preset.state.trim() || preset.appName.trim()
+                : preset.appName.trim();
+          if (!summaryText) return null;
+          return (
+            <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[11px] text-[#949BA4]">
+              <span className="shrink-0">في قائمة الأعضاء:</span>
+              <span className="text-[#DBDEE1] truncate">
+                {typeMeta.shortVerb} <strong className="font-semibold text-white">{summaryText}</strong>
+              </span>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

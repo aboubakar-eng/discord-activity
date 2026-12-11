@@ -1,6 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, ExternalLink, ImagePlus, Loader2, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import type { ActivityPreset, ActivityTypeCode, TimestampMode } from '../types/presence';
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  ImagePlus,
+  Link2,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import type {
+  ActivityPreset,
+  ActivityTypeCode,
+  StatusDisplayType,
+  TimestampMode,
+} from '../types/presence';
 import type { EditableCardField } from './DiscordPreviewCard';
 import { PartyEmojiPicker } from './PartyEmojiPicker';
 import { computeActiveDuration, toDatetimeLocalValue } from '../lib/presenceUtils';
@@ -29,6 +45,12 @@ const TIME_MODES: { id: TimestampMode; label: string }[] = [
   { id: 'none', label: 'إخفاء' },
 ];
 
+const DISPLAY_OPTIONS: { id: StatusDisplayType; label: string }[] = [
+  { id: 2, label: 'السطر الأول' },
+  { id: 1, label: 'السطر الثاني' },
+  { id: 0, label: 'اسم التطبيق' },
+];
+
 export function PresetEditor({
   draft,
   highlightedField,
@@ -38,10 +60,46 @@ export function PresetEditor({
   onChange,
 }: PresetEditorProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [openUrlFields, setOpenUrlFields] = useState<{
+    details: boolean;
+    state: boolean;
+    large: boolean;
+  }>({ details: false, state: false, large: false });
+  const [fetchingAppName, setFetchingAppName] = useState(false);
+  const [appLookupMsg, setAppLookupMsg] = useState<string | null>(null);
   const [uploadingSlot, setUploadingSlot] = useState<'largeImage' | 'smallImage' | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const largeFileInputRef = useRef<HTMLInputElement | null>(null);
   const smallFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const effectiveAppId = draft.applicationId.trim() || defaultApplicationId.trim();
+  const activeDisplayType: StatusDisplayType =
+    draft.statusDisplayType === 0 || draft.statusDisplayType === 1 || draft.statusDisplayType === 2
+      ? draft.statusDisplayType
+      : 2;
+
+  const handleFetchDiscordAppName = async (targetId?: string) => {
+    const idToCheck = (targetId ?? effectiveAppId).trim();
+    if (!/^\d{17,20}$/.test(idToCheck)) {
+      setAppLookupMsg('أدخل معرّف تطبيق صالح (17-20 رقماً).');
+      return;
+    }
+    setFetchingAppName(true);
+    setAppLookupMsg(null);
+    try {
+      const resp = await fetch(`/api/rpc/app-info/${encodeURIComponent(idToCheck)}`);
+      const data = (await resp.json()) as { name?: string; error?: string };
+      if (!resp.ok || !data.name) {
+        throw new Error(data.error || 'تعذّر جلب اسم التطبيق.');
+      }
+      onChange({ ...draft, appName: data.name });
+      setAppLookupMsg(`تم جلب الاسم الحقيقي من ديسكورد: ${data.name}`);
+    } catch (err) {
+      setAppLookupMsg(err instanceof Error ? err.message : 'تعذّر جلب اسم التطبيق.');
+    } finally {
+      setFetchingAppName(false);
+    }
+  };
 
   const duration = computeActiveDuration(draft, activeStartedAt, nowMs);
 
@@ -195,9 +253,24 @@ export function PresetEditor({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div className="space-y-1.5">
-            <label htmlFor="field-details" className="block text-xs font-medium text-[#B5BAC1]">
-              السطر الأول (الوصف)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="field-details" className="text-xs font-medium text-[#B5BAC1]">
+                السطر الأول (الوصف)
+              </label>
+              <button
+                type="button"
+                onClick={() => setOpenUrlFields((p) => ({ ...p, details: !p.details }))}
+                title="إضافة رابط قابل للضغط للسطر الأول"
+                className={`text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  draft.detailsUrl?.trim() || openUrlFields.details
+                    ? 'text-[#8C96F8]'
+                    : 'text-[#6D7380] hover:text-[#B5BAC1]'
+                }`}
+              >
+                <Link2 className="w-3 h-3" />
+                <span>{draft.detailsUrl?.trim() ? 'رابط مضاف' : 'رابط'}</span>
+              </button>
+            </div>
             <input
               id="field-details"
               type="text"
@@ -207,12 +280,38 @@ export function PresetEditor({
               placeholder="CS50's Introduction to Computer Science"
               className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('details')}`}
             />
+            {(openUrlFields.details || Boolean(draft.detailsUrl?.trim())) && (
+              <input
+                type="url"
+                dir="ltr"
+                maxLength={512}
+                value={draft.detailsUrl || ''}
+                onChange={(e) => update('detailsUrl', e.target.value)}
+                placeholder="https://... (رابط عند الضغط على السطر الأول)"
+                className="w-full px-3 py-1.5 text-xs font-mono text-left bg-[#101319] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+              />
+            )}
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="field-state" className="block text-xs font-medium text-[#B5BAC1]">
-              السطر الثاني (الحالة)
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="field-state" className="text-xs font-medium text-[#B5BAC1]">
+                السطر الثاني (الحالة)
+              </label>
+              <button
+                type="button"
+                onClick={() => setOpenUrlFields((p) => ({ ...p, state: !p.state }))}
+                title="إضافة رابط قابل للضغط للسطر الثاني"
+                className={`text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  draft.stateUrl?.trim() || openUrlFields.state
+                    ? 'text-[#8C96F8]'
+                    : 'text-[#6D7380] hover:text-[#B5BAC1]'
+                }`}
+              >
+                <Link2 className="w-3 h-3" />
+                <span>{draft.stateUrl?.trim() ? 'رابط مضاف' : 'رابط'}</span>
+              </button>
+            </div>
             <input
               id="field-state"
               type="text"
@@ -222,35 +321,103 @@ export function PresetEditor({
               placeholder="Week 6 · Python · lesson"
               className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('state')}`}
             />
+            {(openUrlFields.state || Boolean(draft.stateUrl?.trim())) && (
+              <input
+                type="url"
+                dir="ltr"
+                maxLength={512}
+                value={draft.stateUrl || ''}
+                onChange={(e) => update('stateUrl', e.target.value)}
+                placeholder="https://... (رابط عند الضغط على السطر الثاني)"
+                className="w-full px-3 py-1.5 text-xs font-mono text-left bg-[#101319] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+              />
+            )}
           </div>
 
-          <div className="sm:col-span-2 space-y-1.5">
+          {/* Member List Display Priority (status_display_type) */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#B5BAC1]">
+              ما يظهر في قائمة الأعضاء
+            </label>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
+              {DISPLAY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => update('statusDisplayType', opt.id)}
+                  className={`py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    activeDisplayType === opt.id
+                      ? 'bg-[#262B38] text-white'
+                      : 'text-[#949BA4] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Per-Preset Application ID Switcher (CustomRP / PreMiD style) */}
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="field-appName" className="text-xs font-medium text-[#B5BAC1]">
-                اسم التطبيق في ديسكورد <span className="text-[#6D7380]">(للمعاينة)</span>
+              <label htmlFor="field-appId" className="text-xs font-medium text-[#B5BAC1]">
+                معرّف التطبيق (Application ID)
               </label>
               <a
                 href={
-                  (draft.applicationId || defaultApplicationId)
-                    ? `https://discord.com/developers/applications/${draft.applicationId || defaultApplicationId}/information`
+                  effectiveAppId
+                    ? `https://discord.com/developers/applications/${effectiveAppId}/information`
                     : 'https://discord.com/developers/applications'
                 }
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[11px] text-[#8C96F8] hover:text-white inline-flex items-center gap-1"
               >
-                <span>تغيير الاسم في بوابة ديسكورد</span>
+                <span>بوابة ديسكورد</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
             </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="field-appId"
+                type="text"
+                dir="ltr"
+                inputMode="numeric"
+                maxLength={20}
+                value={draft.applicationId}
+                onChange={(e) => {
+                  setAppLookupMsg(null);
+                  update('applicationId', e.target.value.replace(/[^\d]/g, ''));
+                }}
+                placeholder={defaultApplicationId || 'تلقائي (معرّف الربط)'}
+                className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
+              />
+              <button
+                type="button"
+                onClick={() => handleFetchDiscordAppName()}
+                disabled={fetchingAppName || !effectiveAppId}
+                title="جلب اسم التطبيق الحقيقي من ديسكورد"
+                className="px-2.5 py-2 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-xs text-[#DBDEE1] hover:text-white disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${fetchingAppName ? 'animate-spin' : ''}`} />
+                <span>جلب الاسم</span>
+              </button>
+            </div>
+            {appLookupMsg && <p className="text-[11px] text-[#949BA4]">{appLookupMsg}</p>}
+          </div>
+
+          <div className="sm:col-span-2 space-y-1.5">
+            <label htmlFor="field-appName" className="block text-xs font-medium text-[#B5BAC1]">
+              اسم التطبيق <span className="text-[#6D7380]">(يعرض في المعاينة — بدّل Application ID أو الاسم ببوابة ديسكورد لتغييره لكل قالب)</span>
+            </label>
             <input
               id="field-appName"
               type="text"
               maxLength={64}
               value={draft.appName}
               onChange={(e) => update('appName', e.target.value)}
-              placeholder="اكتب اسم تطبيقك في بوابة مطوري ديسكورد (مثل CS50 أو edX)"
-              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
+              placeholder="مثال: CS50 أو edX أو Valorant"
+              className={`w-full px-3.5 py-2 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
             />
           </div>
         </div>
@@ -458,9 +625,24 @@ export function PresetEditor({
 
       {/* Block 3: Image */}
       <section className="space-y-2.5">
-        <label htmlFor="field-largeImage" className="block text-xs font-medium text-[#B5BAC1]">
-          الصورة
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="field-largeImage" className="text-xs font-medium text-[#B5BAC1]">
+            الصورة
+          </label>
+          <button
+            type="button"
+            onClick={() => setOpenUrlFields((p) => ({ ...p, large: !p.large }))}
+            title="إضافة رابط عند الضغط على الصورة"
+            className={`text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              draft.largeUrl?.trim() || openUrlFields.large
+                ? 'text-[#8C96F8]'
+                : 'text-[#6D7380] hover:text-[#B5BAC1]'
+            }`}
+          >
+            <Link2 className="w-3 h-3" />
+            <span>{draft.largeUrl?.trim() ? 'رابط الصورة مضاف' : 'رابط عند الضغط على الصورة'}</span>
+          </button>
+        </div>
 
         <div className="flex items-center gap-2.5">
           <button
@@ -496,6 +678,18 @@ export function PresetEditor({
             className={`flex-1 min-w-0 px-3.5 py-2.5 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('image')}`}
           />
         </div>
+
+        {(openUrlFields.large || Boolean(draft.largeUrl?.trim())) && (
+          <input
+            type="url"
+            dir="ltr"
+            maxLength={512}
+            value={draft.largeUrl || ''}
+            onChange={(e) => update('largeUrl', e.target.value)}
+            placeholder="https://... (رابط يفتح عند الضغط على الصورة الكبيرة في ديسكورد)"
+            className="w-full px-3 py-1.5 text-xs font-mono text-left bg-[#101319] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+          />
+        )}
 
         {uploadError && (
           <p role="alert" className="text-xs text-[#FCA5A5]">
@@ -576,7 +770,7 @@ export function PresetEditor({
           className="flex items-center gap-2 text-xs font-medium text-[#949BA4] hover:text-white transition-colors cursor-pointer"
         >
           {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          <span>خيارات إضافية (الأيقونة الصغيرة، تلميح الصورة، معرّف التطبيق)</span>
+          <span>خيارات إضافية (الأيقونة الصغيرة، تلميح الصورة، رابط الأيقونة)</span>
         </button>
 
         {showAdvanced && (
@@ -651,18 +845,17 @@ export function PresetEditor({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="adv-appId" className="block text-xs text-[#949BA4]">
-                معرّف تطبيق ديسكورد (Application ID)
+              <label htmlFor="adv-smallUrl" className="block text-xs text-[#949BA4]">
+                رابط الأيقونة الصغيرة (اختياري)
               </label>
               <input
-                id="adv-appId"
-                type="text"
+                id="adv-smallUrl"
+                type="url"
                 dir="ltr"
-                inputMode="numeric"
-                maxLength={20}
-                value={draft.applicationId}
-                onChange={(e) => update('applicationId', e.target.value.replace(/[^\d]/g, ''))}
-                placeholder={defaultApplicationId || '123456789012345678'}
+                maxLength={512}
+                value={draft.smallUrl || ''}
+                onChange={(e) => update('smallUrl', e.target.value)}
+                placeholder="https://..."
                 className="w-full px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
               />
             </div>

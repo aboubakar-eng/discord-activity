@@ -222,6 +222,8 @@ function formatArabicDuration(totalSeconds: number, remaining: boolean): string 
 export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: string): string {
   const clientId = preset.applicationId.trim() || fallbackAppId.trim() || 'YOUR_DISCORD_APPLICATION_ID';
 
+  const isHttp = (val?: string) => Boolean(val && /^https?:\/\/.+/i.test(val.trim()));
+
   const activity: Record<string, unknown> = {
     type: preset.activityType,
     instance: false,
@@ -229,7 +231,7 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
   const effectiveDetails = preset.details.trim() || preset.appName.trim();
   if (effectiveDetails) {
     activity['details'] = effectiveDetails.slice(0, 128);
-    activity['status_display_type'] = 2;
+    if (isHttp(preset.detailsUrl)) activity['details_url'] = preset.detailsUrl!.trim();
   }
   const customEmoji = (preset.partyEmoji || '').trim().slice(0, 8);
   const rawState = preset.state.trim();
@@ -246,6 +248,16 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
   } else if (rawState) {
     activity['state'] = rawState;
   }
+  if (activity['state'] && isHttp(preset.stateUrl)) {
+    activity['state_url'] = preset.stateUrl!.trim();
+  }
+
+  const displayType =
+    preset.statusDisplayType === 0 || preset.statusDisplayType === 1 || preset.statusDisplayType === 2
+      ? preset.statusDisplayType
+      : 2;
+  activity['status_display_type'] =
+    displayType === 2 && activity['details'] ? 2 : displayType === 1 && activity['state'] ? 1 : 0;
 
   let timestampCode = '';
   if (preset.timestampMode === 'now') {
@@ -273,10 +285,12 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
   const assets: Record<string, string> = {};
   if (isDiscordAsset(preset.largeImage)) {
     assets['large_image'] = preset.largeImage.trim();
+    if (isHttp(preset.largeUrl)) assets['large_url'] = preset.largeUrl!.trim();
   }
   if (preset.largeText.trim()) assets['large_text'] = preset.largeText.trim();
   if (isDiscordAsset(preset.smallImage)) {
     assets['small_image'] = preset.smallImage.trim();
+    if (isHttp(preset.smallUrl)) assets['small_url'] = preset.smallUrl!.trim();
   }
   if (preset.smallText.trim()) assets['small_text'] = preset.smallText.trim();
   if (Object.keys(assets).length > 0) activity['assets'] = assets;

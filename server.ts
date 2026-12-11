@@ -399,6 +399,35 @@ app.post('/api/rpc/clear', (req, res) => {
   res.json(status);
 });
 
+app.get('/api/rpc/app-info/:appId', async (req, res) => {
+  const appId = String(req.params['appId'] || '').trim();
+  if (!/^\d{17,20}$/.test(appId)) {
+    res.status(400).json({ error: 'معرّف التطبيق غير صالح.' });
+    return;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(`https://discord.com/api/v10/applications/${appId}/rpc`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      res.status(404).json({ error: 'لم يتم العثور على تطبيق بهذا المعرّف.' });
+      return;
+    }
+    const info = (await resp.json()) as { name?: string };
+    res.json({
+      id: appId,
+      name: typeof info.name === 'string' ? info.name : '',
+    });
+  } catch {
+    res.status(502).json({ error: 'تعذّر جلب اسم التطبيق من ديسكورد.' });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
 app.post(
   '/api/upload-image',
   express.raw({

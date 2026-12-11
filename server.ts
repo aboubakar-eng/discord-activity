@@ -25,7 +25,7 @@ import {
   updateUserPreset,
 } from './server/presetStore.ts';
 import { discordIpc } from './server/discordIpc.ts';
-import { buildDesktopProjectZip } from './server/zipBuilder.ts';
+import { buildDesktopProjectZip, getUpdateBatBuffer } from './server/zipBuilder.ts';
 import {
   MAX_IMAGE_BYTES,
   resolveUploadedImagePath,
@@ -449,6 +449,19 @@ app.get('/api/desktop/bundle.zip', (_req, res) => {
   } catch (err) {
     console.error('Desktop bundle generation failed:', err);
     res.status(500).json({ error: 'تعذّر تجهيز حزمة سطح المكتب.' });
+  }
+});
+
+app.get('/api/desktop/update.bat', (_req, res) => {
+  try {
+    const batBuffer = getUpdateBatBuffer();
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="update.bat"');
+    res.setHeader('Content-Length', String(batBuffer.length));
+    res.send(batBuffer);
+  } catch (err) {
+    console.error('Update script download failed:', err);
+    res.status(500).json({ error: 'تعذّر تجهيز ملف التحديث.' });
   }
 });
 

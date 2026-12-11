@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -17,20 +20,44 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install dependencies
-        run: npm install
+      - name: Ensure public npm compatibility
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); if(p.devDependencies && p.devDependencies.typescript && String(p.devDependencies.typescript).startsWith('^7')){ p.devDependencies.typescript='^5.8.3'; fs.writeFileSync('package.json', JSON.stringify(p,null,2)); }"
 
-      - name: Install Electron toolchain
-        run: npm install -D electron electron-builder
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
 
       - name: Build web assets
         run: npm run build
 
-      - name: Build Windows Portable & Installer EXE
-        run: npx electron-builder --config electron-builder.json --win
+      - name: Install Electron toolchain
+        run: npm install -D --no-save --no-audit --no-fund electron@^33.2.1 electron-builder@^25.1.8
+
+      - name: Build Windows Portable EXE
+        run: npx electron-builder --config electron-builder.json --win portable
+
+      - name: Create update archive for run-desktop.bat
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist, electron, electron-builder.json -DestinationPath release/Presence-Studio-Update.zip -Force
 
       - name: Upload Windows EXE Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Presence-Studio-Windows-EXE
-          path: release/*.exe
+          path: release/Presence-Studio.exe
+
+      - name: Publish Latest GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exists = $true
+          gh release view latest 2>$null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+          if ($exists) {
+            gh release upload latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --clobber
+          } else {
+            gh release create latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --title "Presence Studio (Latest)" --notes "Automatic Windows desktop build from main branch."
+          }

@@ -1,6 +1,8 @@
 node_modules/
 build/
 dist/
+release/
+github-repo.txt
 coverage/
 .DS_Store
 *.log

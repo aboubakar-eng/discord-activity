@@ -159,9 +159,19 @@ export function buildDesktopProjectZip(): Buffer {
     });
   }
 
+  // 1-click GitHub auto-updater with strict CRLF line endings
+  const updateBatPath = path.resolve(rootDir, 'update.bat');
+  if (fs.existsSync(updateBatPath)) {
+    entries.push({
+      name: 'Presence-Studio/update.bat',
+      data: toWindowsCrlf(fs.readFileSync(updateBatPath, 'utf8')),
+    });
+  }
+
   // 1-click instant Desktop launcher (runs Presence Studio directly without waiting for packaging)
   const runDesktopBat = `@echo off
 setlocal
+cd /d "%~dp0"
 title Presence Studio
 
 where node >nul 2>&1
@@ -192,4 +202,9 @@ if errorlevel 1 pause
   });
 
   return buildZipBuffer(entries);
+}
+
+export function getUpdateBatBuffer(): Buffer {
+  const updateBatPath = path.resolve(process.cwd(), 'update.bat');
+  return toWindowsCrlf(fs.readFileSync(updateBatPath, 'utf8'));
 }

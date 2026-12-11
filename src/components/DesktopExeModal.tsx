@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, MonitorDown, Power, X } from 'lucide-react';
+import { Download, MonitorDown, Power, RefreshCw, X } from 'lucide-react';
 import type { ActivityPreset } from '../types/presence';
 import { buildLocalRunnerScript } from '../lib/presenceUtils';
 
@@ -79,6 +79,13 @@ export function DesktopExeModal({
     a.download = `discord-rpc-${activePreset.id}.mjs`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadUpdater = () => {
+    const a = document.createElement('a');
+    a.href = '/api/desktop/update.bat';
+    a.download = 'update.bat';
+    a.click();
   };
 
   const handleToggleAutoLaunch = async () => {
@@ -177,9 +184,9 @@ export function DesktopExeModal({
               </p>
             )}
 
-            {/* 2 Clear Steps */}
+            {/* Clear Steps */}
             <div className="bg-[#0E1014] border border-white/[0.08] rounded-xl p-4 space-y-2.5 text-xs text-[#B5BAC1]">
-              <p className="font-semibold text-white">طريقة التشغيل على ويندوز:</p>
+              <p className="font-semibold text-white">طريقة التشغيل والتحديث على ويندوز:</p>
               <p>1. فك الضغط عن الملف المحمّل على سطح المكتب (تأكد من وجود Node.js).</p>
               <p>
                 2. للتشغيل الفوري اضغط{' '}
@@ -196,21 +203,32 @@ export function DesktopExeModal({
                 </code>{' '}
                 في مجلد <code dir="ltr" className="font-mono text-white">release</code>.
               </p>
-              <p className="text-[11px] text-[#949BA4] pt-1">
-                يعمل التطبيق في شريط المهام (System Tray) ليظل نشاطك مفعّلاً في ديسكورد حتى عند إغلاق النافذة.
+              <p>
+                3. للتحديث لاحقاً من GitHub بضغطة واحدة، شغّل{' '}
+                <code dir="ltr" className="font-mono text-white bg-[#1C202A] px-1.5 py-0.5 rounded">
+                  update.bat
+                </code>{' '}
+                (يسحب آخر تحديث دون المساس بقوالبك أو وقتك المحفوظ).
               </p>
             </div>
 
-            {/* Instant Runner Alternative */}
-            <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between gap-3 text-xs">
-              <span className="text-[#949BA4]">أو شغّل القالب الحالي فوراً بملف خفيف:</span>
+            {/* Secondary Downloads */}
+            <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <button
+                type="button"
+                onClick={handleDownloadUpdater}
+                className="text-[#8C96F8] hover:text-white inline-flex items-center gap-1.5 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>تحميل ملف التحديث (update.bat)</span>
+              </button>
               <button
                 type="button"
                 onClick={handleDownloadQuickRunner}
-                className="text-[#8C96F8] hover:text-white inline-flex items-center gap-1.5 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-[#949BA4] hover:text-white inline-flex items-center gap-1.5 font-medium whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>تنزيل (.mjs)</span>
+                <span>مشغّل سريع (.mjs)</span>
               </button>
             </div>
           </>

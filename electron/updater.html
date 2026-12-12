@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+    />
+    <title>تحديث Presence Studio</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        user-select: none;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: #14171e;
+        color: #f2f3f5;
+        font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+        overflow: hidden;
+      }
+      .card {
+        width: 100%;
+        height: 100%;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 14px;
+        padding: 22px 24px 18px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: radial-gradient(circle at top right, rgba(35, 165, 90, 0.12), transparent 55%),
+          #14171e;
+        -webkit-app-region: drag;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .logo {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        background: #5865f2;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .logo-dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #ffffff;
+      }
+      .title {
+        font-size: 15px;
+        font-weight: 700;
+        color: #ffffff;
+      }
+      .subtitle {
+        font-size: 11px;
+        color: #949ba4;
+        margin-top: 2px;
+      }
+      .badge {
+        font-size: 11px;
+        font-weight: 600;
+        color: #4ade80;
+        background: rgba(35, 165, 90, 0.14);
+        border: 1px solid rgba(35, 165, 90, 0.35);
+        padding: 4px 9px;
+        border-radius: 8px;
+        white-space: nowrap;
+      }
+      .progress-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .status-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 12px;
+      }
+      #status-text {
+        color: #dbdee1;
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      #percent-text {
+        color: #4ade80;
+        font-weight: 700;
+        font-family: Consolas, monospace;
+        direction: ltr;
+        flex-shrink: 0;
+      }
+      .track {
+        width: 100%;
+        height: 10px;
+        border-radius: 999px;
+        background: #0b0d11;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      .fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #1f9d55 0%, #23a55a 60%, #4ade80 100%);
+        box-shadow: 0 0 12px rgba(35, 165, 90, 0.55);
+        transition: width 160ms ease-out;
+      }
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 11px;
+        color: #878e99;
+      }
+      #size-text {
+        font-family: Consolas, monospace;
+        direction: ltr;
+      }
+      #skip-btn {
+        -webkit-app-region: no-drag;
+        background: transparent;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #b5bac1;
+        font-size: 11px;
+        font-family: inherit;
+        padding: 4px 11px;
+        border-radius: 7px;
+        cursor: pointer;
+        transition: background 120ms, color 120ms;
+      }
+      #skip-btn:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+      }
+      #skip-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="header">
+        <div class="brand">
+          <div class="logo"><div class="logo-dot"></div></div>
+          <div>
+            <div class="title">Presence Studio</div>
+            <div class="subtitle">تحديث تلقائي للنسخة الجديدة</div>
+          </div>
+        </div>
+        <div id="version-badge" class="badge">تحديث جديد</div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="status-row">
+          <span id="status-text">جاري تجهيز التحميل...</span>
+          <span id="percent-text">0%</span>
+        </div>
+        <div class="track">
+          <div id="progress-fill" class="fill"></div>
+        </div>
+      </div>
+
+      <div class="footer">
+        <span id="size-text">يُحفظ وقتك وقوالبك تلقائياً</span>
+        <button id="skip-btn" type="button">تخطي</button>
+      </div>
+    </div>
+
+    <script>
+      const statusEl = document.getElementById('status-text');
+      const percentEl = document.getElementById('percent-text');
+      const fillEl = document.getElementById('progress-fill');
+      const sizeEl = document.getElementById('size-text');
+      const badgeEl = document.getElementById('version-badge');
+      const skipBtn = document.getElementById('skip-btn');
+
+      if (window.presenceUpdater) {
+        window.presenceUpdater.onProgress((data) => {
+          if (!data) return;
+          if (typeof data.label === 'string' && data.label) {
+            badgeEl.textContent = data.label;
+          }
+          if (typeof data.status === 'string') {
+            statusEl.textContent = data.status;
+          }
+          if (typeof data.percent === 'number' && Number.isFinite(data.percent)) {
+            const clamped = Math.max(0, Math.min(100, Math.round(data.percent)));
+            fillEl.style.width = clamped + '%';
+            percentEl.textContent = clamped + '%';
+          }
+          if (typeof data.detail === 'string' && data.detail) {
+            sizeEl.textContent = data.detail;
+          }
+          if (data.installing) {
+            skipBtn.disabled = true;
+          }
+        });
+
+        skipBtn.addEventListener('click', () => {
+          skipBtn.disabled = true;
+          statusEl.textContent = 'جاري فتح النسخة الحالية...';
+          window.presenceUpdater.skipUpdate();
+        });
+      }
+    </script>
+  </body>
+</html>

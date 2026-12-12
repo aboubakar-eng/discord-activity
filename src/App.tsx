@@ -217,7 +217,16 @@ export default function App() {
         method: 'POST',
         credentials: 'include',
       });
-      const data = (await resp.json()) as { ok?: boolean; restarting?: boolean; error?: string };
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        restarting?: boolean;
+        skipped?: boolean;
+        error?: string;
+      };
+      if (data.skipped) {
+        setIsApplyingUpdate(false);
+        return;
+      }
       if (!resp.ok || !data.ok) {
         throw new Error(data.error || 'تعذّر تحميل التحديث.');
       }

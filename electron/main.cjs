@@ -960,7 +960,10 @@ function startEmbeddedServer(distDir) {
 
       if (pathname === '/api/app/apply-update' && req.method === 'POST') {
         try {
-          const result = await applyDesktopUpdate();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.hide();
+          }
+          const result = await runVisualUpdateFlow({ label: 'تحديث جديد', allowSkip: true });
           sendJson(res, 200, result);
           if (result.ok && result.restarting) {
             setTimeout(() => {
@@ -968,9 +971,16 @@ function startEmbeddedServer(distDir) {
               ipcBridge.clear();
               ipcBridge.disconnect();
               app.quit();
-            }, 350);
+            }, 500);
+          } else if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            mainWindow.focus();
           }
         } catch (err) {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
           sendJson(res, 500, {
             ok: false,
             error: err && err.message ? err.message : 'تعذّر تحميل التحديث وإعادة التشغيل.',
@@ -1069,11 +1079,12 @@ function readUpdaterState() {
   return {};
 }
 
-function writeUpdaterState(state) {
+function writeUpdaterState(patch) {
   try {
     const dir = app.getPath('userData');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(getUpdaterStatePath(), JSON.stringify(state, null, 2), 'utf8');
+    const merged = { ...readUpdaterState(), ...patch };
+    fs.writeFileSync(getUpdaterStatePath(), JSON.stringify(merged, null, 2), 'utf8');
   } catch {
     // Ignore write failure
   }
@@ -1103,7 +1114,33 @@ function getPortableExeTarget() {
   return null;
 }
 
-async function fetchLatestGithubRelease() {
+function ensureWindowsDesktopShortcut() {
+  if (process.platform !== 'win32') return;
+  const targetExe = getPortableExeTarget();
+  if (!targetExe) return;
+  try {
+    const state = readUpdaterState();
+    const desktopDir = app.getPath('desktop');
+    const shortcutPath = path.join(desktopDir, 'Presence Studio.lnk');
+    if (state.desktopShortcutTarget === targetExe) {
+      return;
+    }
+    const ok = shell.writeShortcutLink(shortcutPath, 'replace', {
+      target: targetExe,
+      cwd: path.dirname(targetExe),
+      description: 'Presence Studio — استوديو نشاط ديسكورد',
+      icon: targetExe,
+      iconIndex: 0,
+    });
+    if (ok) {
+      writeUpdaterState({ desktopShortcutTarget: targetExe });
+    }
+  } catch {
+    // Non-fatal if Desktop is restricted
+  }
+}
+
+async function fetchLatestGithubRelease(timeoutMs = 8000) {
   const headers = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'Presence-Studio-Updater',
@@ -1114,7 +1151,7 @@ async function fetchLatestGithubRelease() {
   ];
   for (const url of endpoints) {
     try {
-      const resp = await fetchWithTimeout(url, { headers }, 8000);
+      const resp = await fetchWithTimeout(url, { headers }, timeoutMs);
       if (resp.ok) {
         return await resp.json();
       }
@@ -1125,7 +1162,7 @@ async function fetchLatestGithubRelease() {
   return null;
 }
 
-async function checkForDesktopUpdate() {
+async function checkForDesktopUpdate(timeoutMs = 8000) {
   const targetExe = getPortableExeTarget();
   const canSelfUpdate = process.platform === 'win32';
   const baseResult = {
@@ -1140,7 +1177,7 @@ async function checkForDesktopUpdate() {
     releaseUrl: `https://github.com/${UPDATE_GITHUB_OWNER}/${UPDATE_GITHUB_REPO}/releases/latest`,
   };
 
-  const release = await fetchLatestGithubRelease();
+  const release = await fetchLatestGithubRelease(timeoutMs);
   if (!release || !Array.isArray(release.assets)) {
     return baseResult;
   }
@@ -1210,9 +1247,92 @@ async function checkForDesktopUpdate() {
   };
 }
 
+function formatMb(bytes) {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+async function downloadBufferWithProgress(url, maxBytes, timeoutMs, onProgress, externalSignal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw new Error('UPDATE_SKIPPED');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': 'Presence-Studio-Updater' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new Error(`فشل تحميل التحديث من GitHub (رمز ${resp.status}).`);
+    }
+
+    const totalBytes = Number(resp.headers.get('content-length')) || 0;
+    if (totalBytes > maxBytes) {
+      throw new Error('حجم ملف التحديث يتجاوز الحد المسموح.');
+    }
+
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length > maxBytes) throw new Error('حجم ملف التحديث يتجاوز الحد المسموح.');
+      if (onProgress) onProgress({ percent: 95, loadedBytes: buf.length, totalBytes: buf.length });
+      return buf;
+    }
+
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let loadedBytes = 0;
+    let lastEmit = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      loadedBytes += chunk.length;
+      if (loadedBytes > maxBytes) {
+        controller.abort();
+        throw new Error('حجم ملف التحديث يتجاوز الحد المسموح.');
+      }
+      chunks.push(chunk);
+
+      const now = Date.now();
+      if (onProgress && now - lastEmit >= 110) {
+        lastEmit = now;
+        const percent = totalBytes > 0 ? Math.min(98, Math.round((loadedBytes / totalBytes) * 100)) : 50;
+        onProgress({ percent, loadedBytes, totalBytes });
+      }
+    }
+
+    if (onProgress) {
+      onProgress({ percent: 99, loadedBytes, totalBytes: totalBytes || loadedBytes });
+    }
+    return Buffer.concat(chunks);
+  } catch (err) {
+    if (externalSignal && externalSignal.aborted) {
+      throw new Error('UPDATE_SKIPPED');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 let updateInProgress = false;
 
-async function applyDesktopUpdate() {
+async function applyDesktopUpdate(options = {}) {
+  const { onProgress, signal } = options;
+  const emit = (payload) => {
+    if (typeof onProgress === 'function') onProgress(payload);
+  };
+
   if (process.platform !== 'win32') {
     throw new Error('التحديث التلقائي متاح على نظام Windows فقط.');
   }
@@ -1221,7 +1341,8 @@ async function applyDesktopUpdate() {
   }
   updateInProgress = true;
   try {
-    const release = await fetchLatestGithubRelease();
+    emit({ status: 'جاري الاتصال بـ GitHub...', percent: 4 });
+    const release = await fetchLatestGithubRelease(10000);
     if (!release || !Array.isArray(release.assets)) {
       throw new Error('تعذّر الوصول إلى إصدارات GitHub. تأكد من اتصالك بالإنترنت.');
     }
@@ -1229,10 +1350,12 @@ async function applyDesktopUpdate() {
     const bodyStr = typeof release.body === 'string' ? release.body : '';
     const commitMatch = bodyStr.match(/build-commit:\s*([a-f0-9]{7,40})/i);
     const remoteCommit = commitMatch ? commitMatch[1] : '';
+    const shortSha = remoteCommit ? remoteCommit.slice(0, 7) : '';
+    const releaseLabel = shortSha ? `تحديث #${shortSha}` : 'نسخة جديدة';
 
     const targetExe = getPortableExeTarget();
 
-    // Case A: Packaged Portable EXE — download new Presence-Studio.exe, swap on exit, and relaunch!
+    // Case A: Packaged Portable EXE — stream download new Presence-Studio.exe, swap on exit, and relaunch!
     if (targetExe) {
       const exeAsset = release.assets.find(
         (a) =>
@@ -1246,20 +1369,38 @@ async function applyDesktopUpdate() {
         throw new Error('لم يتم العثور على ملف Presence-Studio.exe في آخر إصدار.');
       }
 
-      const resp = await fetchWithTimeout(
-        exeAsset.browser_download_url,
-        { headers: { 'User-Agent': 'Presence-Studio-Updater' } },
-        180000,
-      );
-      if (!resp.ok) {
-        throw new Error(`فشل تحميل التحديث من GitHub (رمز ${resp.status}).`);
-      }
+      emit({ label: releaseLabel, status: 'جاري تحميل النسخة الجديدة...', percent: 6 });
 
-      const buf = Buffer.from(await resp.arrayBuffer());
+      const buf = await downloadBufferWithProgress(
+        exeAsset.browser_download_url,
+        350 * 1024 * 1024,
+        180000,
+        ({ percent, loadedBytes, totalBytes }) => {
+          emit({
+            label: releaseLabel,
+            status: 'جاري تحميل التحديث...',
+            percent: Math.max(6, Math.min(96, percent)),
+            detail:
+              totalBytes > 0
+                ? `${formatMb(loadedBytes)} / ${formatMb(totalBytes)} MB`
+                : `${formatMb(loadedBytes)} MB`,
+          });
+        },
+        signal,
+      );
+
       // Verify valid Windows PE binary (MZ magic bytes) and realistic file size
       if (buf.length < 5 * 1024 * 1024 || buf.length > 350 * 1024 * 1024 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
         throw new Error('الملف المحمّل غير مكتمل أو تالف، أعد المحاولة.');
       }
+
+      emit({
+        label: releaseLabel,
+        status: 'جاري تثبيت التحديث وإعادة التشغيل...',
+        percent: 100,
+        detail: 'سيُعاد فتح البرنامج تلقائياً الآن',
+        installing: true,
+      });
 
       const tmpId = crypto.randomBytes(6).toString('hex');
       const stagedExe = path.join(os.tmpdir(), `Presence-Studio-update-${tmpId}.exe`);
@@ -1338,19 +1479,38 @@ async function applyDesktopUpdate() {
       throw new Error('لم يتم العثور على حزمة التحديث في آخر إصدار.');
     }
 
-    const resp = await fetchWithTimeout(
+    emit({ label: releaseLabel, status: 'جاري تحميل حزمة التحديث...', percent: 6 });
+
+    const zipBuf = await downloadBufferWithProgress(
       zipAsset.browser_download_url,
-      { headers: { 'User-Agent': 'Presence-Studio-Updater' } },
+      150 * 1024 * 1024,
       120000,
+      ({ percent, loadedBytes, totalBytes }) => {
+        emit({
+          label: releaseLabel,
+          status: 'جاري تحميل التحديث...',
+          percent: Math.max(6, Math.min(96, percent)),
+          detail:
+            totalBytes > 0
+              ? `${formatMb(loadedBytes)} / ${formatMb(totalBytes)} MB`
+              : `${formatMb(loadedBytes)} MB`,
+        });
+      },
+      signal,
     );
-    if (!resp.ok) {
-      throw new Error(`فشل تحميل التحديث من GitHub (رمز ${resp.status}).`);
-    }
-    const zipBuf = Buffer.from(await resp.arrayBuffer());
+
     // Verify ZIP signature (PK\x03\x04)
     if (zipBuf.length < 1024 || zipBuf[0] !== 0x50 || zipBuf[1] !== 0x4b) {
       throw new Error('ملف التحديث غير صالح.');
     }
+
+    emit({
+      label: releaseLabel,
+      status: 'جاري تثبيت التحديث وإعادة التشغيل...',
+      percent: 100,
+      detail: 'سيُعاد فتح البرنامج تلقائياً الآن',
+      installing: true,
+    });
 
     const appRoot = path.resolve(__dirname, '..');
     const tmpId = crypto.randomBytes(6).toString('hex');
@@ -1406,6 +1566,70 @@ async function applyDesktopUpdate() {
   }
 }
 
+async function runVisualUpdateFlow({ label = 'تحديث جديد', allowSkip = true } = {}) {
+  const abortController = new AbortController();
+  const updaterWin = new BrowserWindow({
+    width: 420,
+    height: 214,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    center: true,
+    show: true,
+    alwaysOnTop: true,
+    backgroundColor: '#14171E',
+    title: 'تحديث Presence Studio',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-updater.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const sendProgress = (payload) => {
+    if (!updaterWin.isDestroyed()) {
+      updaterWin.webContents.send('updater:progress', payload);
+    }
+  };
+
+  const onSkip = () => {
+    if (allowSkip) {
+      abortController.abort();
+    }
+  };
+  ipcMain.once('updater:skip', onSkip);
+
+  try {
+    await updaterWin.loadFile(path.join(__dirname, 'updater.html'));
+    sendProgress({
+      label,
+      status: 'تم العثور على تحديث جديد، جاري التحميل...',
+      percent: 5,
+    });
+
+    const result = await applyDesktopUpdate({
+      onProgress: sendProgress,
+      signal: abortController.signal,
+    });
+
+    if (result.ok && result.restarting) {
+      await new Promise((r) => setTimeout(r, 550));
+    }
+    return result;
+  } catch (err) {
+    if (err && err.message === 'UPDATE_SKIPPED') {
+      return { ok: false, skipped: true };
+    }
+    throw err;
+  } finally {
+    ipcMain.removeListener('updater:skip', onSkip);
+    if (!updaterWin.isDestroyed()) {
+      updaterWin.close();
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 4. Electron Window + System Tray Lifecycle
 // ---------------------------------------------------------------------------
@@ -1455,10 +1679,7 @@ function createTray() {
   });
 }
 
-app.whenReady().then(async () => {
-  const distDir = path.resolve(__dirname, '..', 'dist');
-  const port = await startEmbeddedServer(distDir);
-
+function openMainWindow(port) {
   mainWindow = new BrowserWindow({
     width: 1240,
     height: 820,
@@ -1490,6 +1711,38 @@ app.whenReady().then(async () => {
 
   createTray();
   mainWindow.loadURL(`http://127.0.0.1:${port}`);
+}
+
+app.whenReady().then(async () => {
+  // 1. Automatically create Windows Desktop shortcut on first run (or if .exe moved)
+  ensureWindowsDesktopShortcut();
+
+  const distDir = path.resolve(__dirname, '..', 'dist');
+  const serverPromise = startEmbeddedServer(distDir);
+
+  // 2. Check GitHub for updates on startup — if found, show green progress bar, download & auto-relaunch!
+  if (process.platform === 'win32') {
+    try {
+      const updateInfo = await checkForDesktopUpdate(4500);
+      if (updateInfo && updateInfo.updateAvailable) {
+        const result = await runVisualUpdateFlow({
+          label: updateInfo.latestLabel || 'تحديث جديد',
+          allowSkip: true,
+        });
+        if (result && result.ok && result.restarting) {
+          isQuitting = true;
+          app.quit();
+          return;
+        }
+      }
+    } catch {
+      // Offline or update download failed — fall through and open app immediately
+    }
+  }
+
+  // 3. No update (or skipped/offline) — open main window right away
+  const port = await serverPromise;
+  openMainWindow(port);
 });
 
 ipcMain.handle('desktop:get-auto-launch', () => {

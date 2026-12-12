@@ -1122,7 +1122,7 @@ function ensureWindowsDesktopShortcut() {
     if (state.desktopShortcutTarget === targetExe && fs.existsSync(shortcutPath)) {
       return;
     }
-    const ok = shell.writeShortcutLink(shortcutPath, 'replace', {
+    const ok = shell.writeShortcutLink(shortcutPath, 'create', {
       target: targetExe,
       cwd: path.dirname(targetExe),
       description: 'Presence Studio — استوديو نشاط ديسكورد',
@@ -1220,17 +1220,23 @@ async function checkForDesktopUpdate(timeoutMs = 8000) {
   const state = readUpdaterState();
 
   let updateAvailable = false;
-  if (state.installedAssetId && state.installedAssetId === remoteAssetId) {
-    updateAvailable = false;
-  } else if (remoteCommit && localCommit && remoteCommit.toLowerCase() === localCommit.toLowerCase()) {
+  let localBuiltMs = 0;
+  if (typeof localMeta.builtAt === 'string') {
+    localBuiltMs = Date.parse(localMeta.builtAt) || 0;
+  }
+
+  if (remoteCommit && localCommit) {
+    // Ground truth: compare baked-in build commit against latest GitHub Release commit
+    if (remoteCommit.toLowerCase() === localCommit.toLowerCase()) {
+      updateAvailable = false;
+    } else if (!localBuiltMs || !remoteUpdatedMs || remoteUpdatedMs >= localBuiltMs - 60 * 1000) {
+      updateAvailable = true;
+    }
+  } else if (state.installedAssetId && state.installedAssetId === remoteAssetId) {
     updateAvailable = false;
   } else if (remoteCommit && state.installedCommit && remoteCommit.toLowerCase() === state.installedCommit.toLowerCase()) {
     updateAvailable = false;
   } else if (remoteUpdatedMs > 0) {
-    let localBuiltMs = 0;
-    if (typeof localMeta.builtAt === 'string') {
-      localBuiltMs = Date.parse(localMeta.builtAt) || 0;
-    }
     if (!localBuiltMs && targetExe) {
       try {
         localBuiltMs = fs.statSync(targetExe).mtimeMs || 0;
@@ -1245,8 +1251,7 @@ async function checkForDesktopUpdate(timeoutMs = 8000) {
         localBuiltMs = Date.now();
       }
     }
-    // 2-minute buffer avoids false positives right after building/updating
-    updateAvailable = remoteUpdatedMs > localBuiltMs + 120 * 1000;
+    updateAvailable = remoteUpdatedMs > localBuiltMs + 15 * 1000;
   }
 
   return {

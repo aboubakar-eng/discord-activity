@@ -10,7 +10,7 @@
     "package.json"
   ],
   "win": {
-    "signAndEditExecutable": false,
+    "icon": "electron/icon.ico",
     "target": [
       {
         "target": "portable",

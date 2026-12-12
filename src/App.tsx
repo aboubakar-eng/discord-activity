@@ -667,9 +667,17 @@ export default function App() {
       >
         <div className="max-w-[1200px] h-full mx-auto px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Brand */}
-          <span className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-            Presence Studio
-          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <img
+              src="/app-icon.png"
+              alt="Presence Studio"
+              referrerPolicy="no-referrer"
+              className="w-7 h-7 rounded-lg object-cover shrink-0"
+            />
+            <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
+              Presence Studio
+            </span>
+          </div>
 
           {/* Zone 2: Minimal Nav */}
           <nav className="flex items-center gap-6 text-sm font-medium">

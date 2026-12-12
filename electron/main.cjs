@@ -1112,6 +1112,37 @@ function getPortableExeTarget() {
   return null;
 }
 
+function getAppIconPngPath() {
+  const iconPng = path.join(__dirname, 'icon.png');
+  return fs.existsSync(iconPng) ? iconPng : undefined;
+}
+
+function getPersistentShortcutIconPath() {
+  try {
+    const srcIco = path.join(__dirname, 'icon.ico');
+    if (!fs.existsSync(srcIco)) return null;
+    const userDir = app.getPath('userData');
+    fs.mkdirSync(userDir, { recursive: true });
+    const dstIco = path.join(userDir, 'presence-studio-icon.ico');
+    const srcBuf = fs.readFileSync(srcIco);
+    let needsWrite = true;
+    if (fs.existsSync(dstIco)) {
+      try {
+        const existingBuf = fs.readFileSync(dstIco);
+        if (existingBuf.equals(srcBuf)) needsWrite = false;
+      } catch {
+        needsWrite = true;
+      }
+    }
+    if (needsWrite) {
+      fs.writeFileSync(dstIco, srcBuf);
+    }
+    return dstIco;
+  } catch {
+    return null;
+  }
+}
+
 function ensureWindowsDesktopShortcut() {
   if (process.platform !== 'win32') return;
   const targetExe = getPortableExeTarget();
@@ -1120,18 +1151,26 @@ function ensureWindowsDesktopShortcut() {
     const state = readUpdaterState();
     const desktopDir = app.getPath('desktop');
     const shortcutPath = path.join(desktopDir, 'Presence Studio.lnk');
-    if (state.desktopShortcutTarget === targetExe && fs.existsSync(shortcutPath)) {
+    const iconIcoPath = getPersistentShortcutIconPath() || targetExe;
+    if (
+      state.desktopShortcutTarget === targetExe &&
+      state.desktopShortcutIcon === iconIcoPath &&
+      fs.existsSync(shortcutPath)
+    ) {
       return;
     }
     const ok = shell.writeShortcutLink(shortcutPath, 'create', {
       target: targetExe,
       cwd: path.dirname(targetExe),
       description: 'Presence Studio — استوديو نشاط ديسكورد',
-      icon: targetExe,
+      icon: iconIcoPath,
       iconIndex: 0,
     });
     if (ok) {
-      writeUpdaterState({ desktopShortcutTarget: targetExe });
+      writeUpdaterState({
+        desktopShortcutTarget: targetExe,
+        desktopShortcutIcon: iconIcoPath,
+      });
     }
   } catch {
     // Non-fatal if Desktop is restricted
@@ -1674,6 +1713,7 @@ async function runVisualUpdateFlow({ label = 'تحديث جديد', allowSkip = 
     alwaysOnTop: true,
     backgroundColor: '#14171E',
     title: 'تحديث Presence Studio',
+    icon: getAppIconPngPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload-updater.cjs'),
       contextIsolation: true,
@@ -1732,6 +1772,13 @@ let tray = null;
 let isQuitting = false;
 
 function createTrayIcon() {
+  const iconPath = getAppIconPngPath();
+  if (iconPath) {
+    const img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) {
+      return img.resize({ width: 32, height: 32 });
+    }
+  }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#5865F2"/><circle cx="16" cy="16" r="6" fill="#FFFFFF"/></svg>`;
   return nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
 }
@@ -1796,6 +1843,7 @@ function openMainWindow(port) {
     minHeight: 640,
     backgroundColor: '#0E1014',
     title: 'Presence Studio — استوديو نشاط ديسكورد',
+    icon: getAppIconPngPath(),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

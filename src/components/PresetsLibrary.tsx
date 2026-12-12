@@ -15,17 +15,19 @@ import {
 } from 'lucide-react';
 import type { ActivityPreset } from '../types/presence';
 import {
-  ACTIVITY_TYPE_META,
   computeActiveDuration,
+  getActivityTypeMeta,
   isImageUrl,
   isSafeDisplayUrl,
 } from '../lib/presenceUtils';
+import { TRANSLATIONS, type Language } from '../lib/i18n';
 
 interface PresetsLibraryProps {
   presets: ActivityPreset[];
   activePresetId: string | null;
   activeStartedAt: number | null;
   nowMs: number;
+  lang: Language;
   onActivate: (preset: ActivityPreset) => void;
   onStop: () => void;
   onEdit: (preset: ActivityPreset) => void;
@@ -40,6 +42,7 @@ export function PresetsLibrary({
   activePresetId,
   activeStartedAt,
   nowMs,
+  lang,
   onActivate,
   onStop,
   onEdit,
@@ -51,6 +54,7 @@ export function PresetsLibrary({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const t = TRANSLATIONS[lang].library;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -68,10 +72,8 @@ export function PresetsLibrary({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-bold text-white">القوالب الجاهزة</h2>
-          <p className="text-xs text-[#949BA4] mt-0.5">
-            شغّل أي نشاط محفوظ بضغطة واحدة، أو احفظ نسخة احتياطية من قوالبك واسترجعها بأي وقت.
-          </p>
+          <h2 className="text-lg font-bold text-white">{t.title}</h2>
+          <p className="text-xs text-[#949BA4] mt-0.5">{t.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -87,18 +89,18 @@ export function PresetsLibrary({
             type="button"
             onClick={() => onExportPresets()}
             disabled={presets.length === 0}
-            title="تحميل نسخة احتياطية من جميع قوالبك كملف JSON"
+            title={t.exportTitle}
             className="px-3.5 py-2 text-xs font-medium bg-[#15181F] hover:bg-[#1E222D] disabled:opacity-40 border border-white/[0.08] text-[#DBDEE1] hover:text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>تصدير نسخة</span>
+            <span>{t.exportBtn}</span>
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={isImporting}
-            title="استيراد قوالب من ملف نسخة احتياطية JSON"
+            title={t.importTitle}
             className="px-3.5 py-2 text-xs font-medium bg-[#15181F] hover:bg-[#1E222D] disabled:opacity-60 border border-white/[0.08] text-[#DBDEE1] hover:text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isImporting ? (
@@ -106,7 +108,7 @@ export function PresetsLibrary({
             ) : (
               <Upload className="w-3.5 h-3.5" />
             )}
-            <span>{isImporting ? 'جاري الاستيراد...' : 'استيراد ملف'}</span>
+            <span>{isImporting ? t.importing : t.importBtn}</span>
           </button>
 
           <button
@@ -115,14 +117,14 @@ export function PresetsLibrary({
             className="px-4 py-2 text-xs font-semibold bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>قالب جديد</span>
+            <span>{t.newPreset}</span>
           </button>
         </div>
       </div>
 
       {presets.length === 0 ? (
         <div className="bg-[#15181F] border border-white/[0.08] rounded-2xl p-10 text-center space-y-3">
-          <p className="text-sm font-semibold text-white">لا توجد قوالب محفوظة بعد</p>
+          <p className="text-sm font-semibold text-white">{t.emptyTitle}</p>
           <div className="flex items-center justify-center gap-2.5">
             <button
               type="button"
@@ -130,7 +132,7 @@ export function PresetsLibrary({
               className="px-4 py-2 text-xs font-semibold bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>إنشاء أول قالب</span>
+              <span>{t.createFirst}</span>
             </button>
             <button
               type="button"
@@ -138,7 +140,7 @@ export function PresetsLibrary({
               className="px-4 py-2 text-xs font-medium bg-[#1E222D] hover:bg-[#282D3B] text-[#DBDEE1] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>استيراد نسخة احتياطية</span>
+              <span>{t.importBackup}</span>
             </button>
           </div>
         </div>
@@ -146,11 +148,14 @@ export function PresetsLibrary({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {presets.map((preset) => {
             const isLive = activePresetId === preset.id;
-            const typeMeta = ACTIVITY_TYPE_META[preset.activityType] ?? ACTIVITY_TYPE_META[0];
+            const typeMeta = getActivityTypeMeta(preset.activityType, lang);
             const duration = computeActiveDuration(
               preset,
               isLive ? activeStartedAt : null,
               nowMs,
+              null,
+              null,
+              lang,
             );
             const hasImage =
               isImageUrl(preset.largeImage) && isSafeDisplayUrl(preset.largeImage);
@@ -192,7 +197,7 @@ export function PresetsLibrary({
                       </h3>
                       {isLive && (
                         <span className="text-[11px] font-semibold text-[#23A55A] whitespace-nowrap">
-                          يعمل الآن
+                          {t.runningNow}
                         </span>
                       )}
                     </div>
@@ -218,7 +223,7 @@ export function PresetsLibrary({
                         className="px-3.5 py-1.5 text-xs font-semibold bg-[#DA373C] hover:bg-[#C12D32] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Square className="w-3 h-3 fill-current" />
-                        <span>إيقاف</span>
+                        <span>{t.stop}</span>
                       </button>
                     ) : (
                       <button
@@ -227,7 +232,7 @@ export function PresetsLibrary({
                         className="px-3.5 py-1.5 text-xs font-semibold bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Play className="w-3 h-3 fill-current" />
-                        <span>تشغيل</span>
+                        <span>{t.start}</span>
                       </button>
                     )}
 
@@ -237,7 +242,7 @@ export function PresetsLibrary({
                       className="px-3 py-1.5 text-xs font-medium bg-[#1E222D] hover:bg-[#282D3B] text-[#DBDEE1] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5 text-[#949BA4]" />
-                      <span>تعديل</span>
+                      <span>{t.edit}</span>
                     </button>
                   </div>
 
@@ -245,8 +250,8 @@ export function PresetsLibrary({
                     <button
                       type="button"
                       onClick={() => onExportPresets(preset)}
-                      title="تحميل هذا القالب كملف"
-                      aria-label="تحميل القالب"
+                      title={t.downloadOneTitle}
+                      aria-label={t.downloadOneAria}
                       className="p-2 text-[#949BA4] hover:text-white hover:bg-white/[0.05] rounded-lg cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -261,13 +266,13 @@ export function PresetsLibrary({
                         }}
                         className="px-2.5 py-1 text-xs font-semibold bg-[#DA373C] text-white rounded-md whitespace-nowrap cursor-pointer"
                       >
-                        تأكيد
+                        {t.confirmDelete}
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(preset.id)}
-                        aria-label="حذف القالب"
+                        aria-label={t.deleteAria}
                         className="p-2 text-[#949BA4] hover:text-[#F23F43] hover:bg-white/[0.05] rounded-lg cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

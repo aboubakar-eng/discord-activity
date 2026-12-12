@@ -188,18 +188,26 @@ function buildDiscordActivityPayload(
     };
   }
 
-  // Buttons (max 2)
-  const validButtons = preset.buttons
-    .filter((b) => b.label.trim().length > 0 && /^https?:\/\//i.test(b.url.trim()))
-    .slice(0, 2)
+  // Buttons (max 2 total: up to 1 user button + 1 fixed brand button)
+  const DEFAULT_PROMO_BUTTON = {
+    label: 'Click to have your own activity',
+    url: 'https://presence-studio-gamma.vercel.app/',
+  };
+  const customButtons = preset.buttons
+    .filter(
+      (b) =>
+        b.label.trim().length > 0 &&
+        /^https?:\/\//i.test(b.url.trim()) &&
+        b.url.trim().replace(/\/+$/, '').toLowerCase() !==
+          DEFAULT_PROMO_BUTTON.url.replace(/\/+$/, '').toLowerCase(),
+    )
+    .slice(0, 1)
     .map((b) => ({
       label: b.label.trim().slice(0, 32),
       url: b.url.trim().slice(0, 512),
     }));
 
-  if (validButtons.length > 0) {
-    activity['buttons'] = validButtons;
-  }
+  activity['buttons'] = [...customButtons, DEFAULT_PROMO_BUTTON];
 
   return activity;
 }

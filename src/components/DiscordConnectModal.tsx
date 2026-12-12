@@ -3,6 +3,7 @@ import { Check, Copy, Globe, Monitor, X } from 'lucide-react';
 import type { ActivityPreset, DiscordUserProfile, RpcStatusResponse } from '../types/presence';
 import { isTrustedOAuthOrigin } from '../lib/presenceUtils';
 import { authorizeWithDiscordDesktop } from '../lib/discordDesktopRpc';
+import { TRANSLATIONS, type Language } from '../lib/i18n';
 
 interface DiscordConnectModalProps {
   open: boolean;
@@ -12,6 +13,7 @@ interface DiscordConnectModalProps {
   rpcStatus: RpcStatusResponse;
   activePreset: ActivityPreset;
   presets: ActivityPreset[];
+  lang: Language;
   onClose: () => void;
   onConnected: () => Promise<void>;
   onDesktopAuthorized: (user: DiscordUserProfile, applicationId: string) => void;
@@ -26,6 +28,7 @@ export function DiscordConnectModal({
   rpcStatus,
   activePreset,
   presets,
+  lang,
   onClose,
   onConnected,
   onDesktopAuthorized,
@@ -39,6 +42,7 @@ export function DiscordConnectModal({
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const t = TRANSLATIONS[lang].connectModal;
 
   const resolvedPresetAppId = useMemo(() => {
     const candidates = [
@@ -83,7 +87,7 @@ export function DiscordConnectModal({
         stopPolling();
         popupRef.current = null;
         setBusyMode(null);
-        setError(event.data.error || 'تعذّر إكمال التفويض بحساب ديسكورد.');
+        setError(event.data.error || t.oauthFailed);
       }
     };
 
@@ -98,7 +102,7 @@ export function DiscordConnectModal({
       window.removeEventListener('keydown', handleEsc);
       stopPolling();
     };
-  }, [open, resolvedPresetAppId, onConnected, onClose]);
+  }, [open, resolvedPresetAppId, onConnected, onClose, t.oauthFailed]);
 
   if (!open) return null;
 
@@ -108,12 +112,12 @@ export function DiscordConnectModal({
 
     const trimmedAppId = appIdInput.trim();
     if (!/^\d{17,20}$/.test(trimmedAppId)) {
-      setError('أدخل معرّف التطبيق (Client ID) الصحيح أولاً (17 إلى 20 رقماً).');
+      setError(t.invalidClientId);
       return;
     }
 
     setBusyMode('app');
-    setInfo('جاري الاتصال ببرنامج ديسكورد...');
+    setInfo(t.connectingInfo);
 
     try {
       if (rpcStatus.isLocalhostRuntime) {
@@ -133,7 +137,7 @@ export function DiscordConnectModal({
       }
 
       const desktopAuth = await authorizeWithDiscordDesktop(trimmedAppId, () => {
-        setInfo('اضغط Authorize داخل برنامج ديسكورد لإتمام الربط.');
+        setInfo(t.authorizePrompt);
       });
 
       if (desktopAuth.ok) {
@@ -162,7 +166,7 @@ export function DiscordConnectModal({
       setError(desktopAuth.message);
     } catch {
       setInfo(null);
-      setError('تعذّر الاتصال ببرنامج ديسكورد المحلي.');
+      setError(t.localConnectError);
     } finally {
       setBusyMode(null);
     }
@@ -179,14 +183,14 @@ export function DiscordConnectModal({
 
       if (!resp.ok || !data.url) {
         setBusyMode(null);
-        setError(data.error || 'تعذّر بدء الربط عبر المتصفح.');
+        setError(data.error || t.browserStartError);
         return;
       }
 
       const popup = window.open(data.url, 'discord_oauth_popup', 'width=540,height=720');
       if (!popup) {
         setBusyMode(null);
-        setError('اسمح بالنوافذ المنبثقة ثم أعد المحاولة.');
+        setError(t.popupBlocked);
         return;
       }
 
@@ -212,7 +216,7 @@ export function DiscordConnectModal({
       }, 500);
     } catch {
       setBusyMode(null);
-      setError('حدث خطأ في الاتصال بالخادم.');
+      setError(t.serverError);
     }
   };
 
@@ -241,12 +245,12 @@ export function DiscordConnectModal({
         {/* Header */}
         <div className="flex items-center justify-between gap-4">
           <h2 id="connect-discord-title" className="text-lg font-bold text-white">
-            ربط حساب ديسكورد
+            {t.title}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="إغلاق"
+            aria-label={t.closeAria}
             className="p-1.5 text-[#949BA4] hover:text-white hover:bg-white/[0.06] rounded-lg cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -257,7 +261,7 @@ export function DiscordConnectModal({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="connect-client-id" className="text-xs font-medium text-[#DBDEE1]">
-              معرّف التطبيق (Client ID)
+              {t.clientIdLabel}
             </label>
             <a
               href="https://discord.com/developers/applications"
@@ -265,7 +269,7 @@ export function DiscordConnectModal({
               rel="noopener noreferrer"
               className="text-[11px] text-[#8C96F8] hover:text-[#A9B1FF] transition-colors"
             >
-              بوابة مطوري ديسكورد
+              {t.portalLink}
             </a>
           </div>
           <input
@@ -275,15 +279,17 @@ export function DiscordConnectModal({
             inputMode="numeric"
             value={appIdInput}
             onChange={(e) => setAppIdInput(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
-            placeholder="مثال: 123456789012345678"
+            placeholder={t.clientIdPlaceholder}
             className="w-full bg-[#0E1014] border border-white/[0.1] focus:border-[#5865F2] rounded-xl px-3.5 py-2.5 text-sm font-mono text-white placeholder-[#6D737D] text-left outline-none transition-colors"
           />
         </div>
 
-        {/* Redirect URI Box (always visible so user can paste it into Discord Bot OAuth2 -> Redirects) */}
+        {/* Redirect URI Box */}
         <div className="space-y-1.5">
           <p className="text-xs text-[#949BA4]">
-            أضف هذا الرابط في <span className="text-[#DBDEE1] font-medium">OAuth2 → Redirects</span> داخل البوت:
+            {t.redirectPrefix}{' '}
+            <span className="text-[#DBDEE1] font-medium">OAuth2 → Redirects</span>{' '}
+            {t.redirectSuffix}
           </p>
           <div className="flex items-center gap-2 bg-[#0E1014] border border-white/[0.08] rounded-xl px-3 py-2">
             <code dir="ltr" className="flex-1 font-mono text-[11px] text-[#DBDEE1] truncate text-left">
@@ -295,7 +301,7 @@ export function DiscordConnectModal({
               className="px-2.5 py-1 text-[11px] text-[#DBDEE1] hover:text-white bg-[#1E222D] rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copiedUri ? <Check className="w-3 h-3 text-[#23A55A]" /> : <Copy className="w-3 h-3" />}
-              <span>{copiedUri ? 'تم' : 'نسخ'}</span>
+              <span>{copiedUri ? t.copied : t.copy}</span>
             </button>
           </div>
         </div>
@@ -310,7 +316,7 @@ export function DiscordConnectModal({
           >
             <Monitor className="w-4 h-4 shrink-0" />
             <span className="text-sm font-bold whitespace-nowrap">
-              {busyMode === 'app' ? 'جاري الاتصال...' : 'اتصال مباشر بتطبيق ديسكورد'}
+              {busyMode === 'app' ? t.connecting : t.connectDirect}
             </span>
           </button>
 
@@ -323,7 +329,7 @@ export function DiscordConnectModal({
             >
               <Globe className="w-4 h-4 text-[#8C96F8] shrink-0" />
               <span className="text-sm font-bold whitespace-nowrap">
-                {busyMode === 'browser' ? 'جاري الفتح...' : 'عبر المتصفح'}
+                {busyMode === 'browser' ? t.opening : t.connectBrowser}
               </span>
             </button>
           )}

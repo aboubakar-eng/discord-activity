@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { PARTY_EMOJI_OPTIONS } from '../lib/presenceUtils';
+import { TRANSLATIONS, type Language } from '../lib/i18n';
 
 const EMOJI_TO_ICON: Record<string, LucideIcon> = {
   '': Users,
@@ -53,6 +54,7 @@ export function PartyCounterIcon({
 interface PartyEmojiPickerProps {
   value: string;
   onChange: (emoji: string) => void;
+  lang?: Language;
   compact?: boolean;
   align?: 'left' | 'right';
 }
@@ -60,11 +62,13 @@ interface PartyEmojiPickerProps {
 export function PartyEmojiPicker({
   value,
   onChange,
+  lang = 'ar',
   compact = false,
   align = 'left',
 }: PartyEmojiPickerProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const t = TRANSLATIONS[lang].partyPicker;
 
   useEffect(() => {
     if (!open) return;
@@ -94,8 +98,8 @@ export function PartyEmojiPicker({
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        title="تغيير أيقونة العداد"
-        aria-label="تغيير أيقونة العداد"
+        title={t.changeIcon}
+        aria-label={t.changeIcon}
         aria-expanded={open}
         className={
           compact
@@ -112,7 +116,7 @@ export function PartyEmojiPicker({
       {open && (
         <div
           role="listbox"
-          aria-label="اختيار أيقونة"
+          aria-label={t.selectIcon}
           className={`absolute top-full mt-2 ${
             align === 'right' ? 'right-0' : 'left-0'
           } w-[220px] p-2 rounded-xl bg-[#181B22] border border-white/[0.12] shadow-2xl z-40`}

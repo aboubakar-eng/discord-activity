@@ -3,6 +3,7 @@ import {
   ExternalLink,
   ImagePlus,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -16,7 +17,12 @@ import type {
 } from '../types/presence';
 import type { EditableCardField } from './DiscordPreviewCard';
 import { PartyEmojiPicker } from './PartyEmojiPicker';
-import { computeActiveDuration, toDatetimeLocalValue } from '../lib/presenceUtils';
+import {
+  computeActiveDuration,
+  DEFAULT_PROMO_BUTTON,
+  toDatetimeLocalValue,
+} from '../lib/presenceUtils';
+import { TRANSLATIONS, type Language } from '../lib/i18n';
 
 interface PresetEditorProps {
   draft: ActivityPreset;
@@ -26,35 +32,9 @@ interface PresetEditorProps {
   activeStartedAt: number | null;
   ipcConnectedAt?: number | null;
   appStartedAt?: number | null;
+  lang: Language;
   onChange: (next: ActivityPreset) => void;
 }
-
-const ACTIVITY_OPTIONS: { code: ActivityTypeCode; label: string }[] = [
-  { code: 0, label: 'يلعب' },
-  { code: 3, label: 'يشاهد' },
-  { code: 2, label: 'يستمع' },
-  { code: 5, label: 'يتنافس' },
-];
-
-const DISPLAY_OPTIONS: { id: StatusDisplayType; label: string }[] = [
-  { id: 0, label: 'الاسم' },
-  { id: 2, label: 'السطر الأول' },
-  { id: 1, label: 'السطر الثاني' },
-];
-
-const TIME_MODES: { id: TimestampMode; label: string; hint?: string }[] = [
-  { id: 'cumulative', label: 'إجمالي الوقت' },
-  { id: 'now', label: 'منذ آخر تحديث', hint: 'يبدأ العد من 00:00 في كل مرة تضغط فيها «تحديث النشاط».' },
-  { id: 'since_connection', label: 'منذ الاتصال', hint: 'يحسب المدة منذ لحظة اتصالك بتطبيق ديسكورد ولا يتصفر عند تحديث النص.' },
-  { id: 'since_app_start', label: 'منذ فتح البرنامج', hint: 'يحسب المدة منذ لحظة تشغيل Presence Studio على جهازك.' },
-  {
-    id: 'local_time',
-    label: 'وقتك المحلي',
-    hint: 'يعرض الساعة المحلية الحقيقية على جهازك (24 ساعة) كعدّاد حي في بروفايلك — تماماً مثل CustomRP.',
-  },
-  { id: 'custom_start', label: 'وقت مخصّص' },
-  { id: 'none', label: 'إخفاء' },
-];
 
 export function PresetEditor({
   draft,
@@ -64,8 +44,10 @@ export function PresetEditor({
   activeStartedAt,
   ipcConnectedAt = null,
   appStartedAt = null,
+  lang,
   onChange,
 }: PresetEditorProps) {
+  const t = TRANSLATIONS[lang].editor;
   const [fetchingAppName, setFetchingAppName] = useState(false);
   const [appLookupMsg, setAppLookupMsg] = useState<string | null>(null);
   const [discordAssets, setDiscordAssets] = useState<{ id: string; name: string }[]>([]);
@@ -73,6 +55,29 @@ export function PresetEditor({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const largeFileInputRef = useRef<HTMLInputElement | null>(null);
   const smallFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activityOptions: { code: ActivityTypeCode; label: string }[] = [
+    { code: 0, label: t.types.playing },
+    { code: 3, label: t.types.watching },
+    { code: 2, label: t.types.listening },
+    { code: 5, label: t.types.competing },
+  ];
+
+  const displayOptions: { id: StatusDisplayType; label: string }[] = [
+    { id: 0, label: t.displays.name },
+    { id: 2, label: t.displays.details },
+    { id: 1, label: t.displays.state },
+  ];
+
+  const timeModes: { id: TimestampMode; label: string; hint?: string }[] = [
+    { id: 'cumulative', label: t.timeModes.cumulative },
+    { id: 'now', label: t.timeModes.now, hint: t.timeHints.now },
+    { id: 'since_connection', label: t.timeModes.since_connection, hint: t.timeHints.since_connection },
+    { id: 'since_app_start', label: t.timeModes.since_app_start, hint: t.timeHints.since_app_start },
+    { id: 'local_time', label: t.timeModes.local_time, hint: t.timeHints.local_time },
+    { id: 'custom_start', label: t.timeModes.custom_start },
+    { id: 'none', label: t.timeModes.none },
+  ];
 
   const effectiveAppId = draft.applicationId.trim() || defaultApplicationId.trim();
   const activeDisplayType: StatusDisplayType =
@@ -112,7 +117,7 @@ export function PresetEditor({
   const handleFetchDiscordAppName = async (targetId?: string) => {
     const idToCheck = (targetId ?? effectiveAppId).trim();
     if (!/^\d{17,20}$/.test(idToCheck)) {
-      setAppLookupMsg('أدخل معرّف تطبيق صالح (17-20 رقماً).');
+      setAppLookupMsg(t.invalidAppId);
       return;
     }
     setFetchingAppName(true);
@@ -121,12 +126,12 @@ export function PresetEditor({
       const resp = await fetch(`/api/rpc/app-info/${encodeURIComponent(idToCheck)}`);
       const data = (await resp.json()) as { name?: string; error?: string };
       if (!resp.ok || !data.name) {
-        throw new Error(data.error || 'تعذّر جلب اسم التطبيق.');
+        throw new Error(data.error || t.fetchNameError);
       }
       onChange({ ...draft, appName: data.name });
-      setAppLookupMsg(`تم جلب الاسم من بوابة ديسكورد: ${data.name}`);
+      setAppLookupMsg(t.fetchNameSuccess(data.name));
     } catch (err) {
-      setAppLookupMsg(err instanceof Error ? err.message : 'تعذّر جلب اسم التطبيق.');
+      setAppLookupMsg(err instanceof Error ? err.message : t.fetchNameError);
     } finally {
       setFetchingAppName(false);
     }
@@ -138,6 +143,7 @@ export function PresetEditor({
     nowMs,
     ipcConnectedAt,
     appStartedAt,
+    lang,
   );
 
   const handleFileUpload = async (
@@ -150,7 +156,7 @@ export function PresetEditor({
 
     setUploadError(null);
     if (file.size > 5 * 1024 * 1024) {
-      setUploadError('حجم الصورة يجب ألا يتجاوز 5 ميغابايت.');
+      setUploadError(t.uploadTooLarge);
       return;
     }
 
@@ -168,16 +174,14 @@ export function PresetEditor({
         error?: string;
       };
       if (!resp.ok || !data.url) {
-        throw new Error(data.error || 'تعذّر رفع الصورة.');
+        throw new Error(data.error || t.uploadFailed);
       }
       onChange({ ...draft, [slot]: data.url });
       if (data.hostedPublicly === false) {
-        setUploadError(
-          'تم حفظ الصورة للمعاينة فقط؛ تعذّر رفعها لرابط عام ليقرأها ديسكورد. أعد المحاولة أو الصق رابط صورة مباشر (https://...).',
-        );
+        setUploadError(t.uploadPreviewOnly);
       }
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'تعذّر رفع الصورة.');
+      setUploadError(err instanceof Error ? err.message : t.uploadFailed);
     } finally {
       setUploadingSlot(null);
     }
@@ -226,9 +230,10 @@ export function PresetEditor({
     });
   };
 
+  // Discord allows max 2 buttons total; slot 2 is reserved for the fixed default brand button.
   const handleAddButton = () => {
-    if (draft.buttons.length >= 2) return;
-    update('buttons', [...draft.buttons, { label: 'زيارة الرابط', url: 'https://discord.com' }]);
+    if (draft.buttons.length >= 1) return;
+    update('buttons', [...draft.buttons, { label: t.defaultButtonLabel, url: 'https://discord.com' }]);
   };
 
   const handleUpdateButton = (idx: number, key: 'label' | 'url', value: string) => {
@@ -248,7 +253,7 @@ export function PresetEditor({
   const ringIf = (field: EditableCardField) =>
     highlightedField === field ? 'ring-2 ring-[#5865F2] border-[#5865F2]' : '';
 
-  const selectedTimeMeta = TIME_MODES.find((m) => m.id === draft.timestampMode);
+  const selectedTimeMeta = timeModes.find((m) => m.id === draft.timestampMode);
 
   return (
     <div className="space-y-6">
@@ -266,7 +271,7 @@ export function PresetEditor({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="field-appId" className="text-xs font-medium text-[#B5BAC1]">
-                معرّف التطبيق لهذا القالب (Client ID)
+                {t.clientIdLabel}
               </label>
               <a
                 href={
@@ -278,7 +283,7 @@ export function PresetEditor({
                 rel="noopener noreferrer"
                 className="text-[11px] text-[#8C96F8] hover:text-white inline-flex items-center gap-1"
               >
-                <span>بوابة ديسكورد</span>
+                <span>{t.discordPortal}</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
             </div>
@@ -294,18 +299,18 @@ export function PresetEditor({
                   setAppLookupMsg(null);
                   update('applicationId', e.target.value.replace(/[^\d]/g, ''));
                 }}
-                placeholder={defaultApplicationId || 'أدخل Client ID الخاص بهذا القالب'}
+                placeholder={defaultApplicationId || t.clientIdPlaceholder}
                 className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
               />
               <button
                 type="button"
                 onClick={() => handleFetchDiscordAppName()}
                 disabled={fetchingAppName || !effectiveAppId}
-                title="جلب اسم التطبيق من بوابة ديسكورد"
+                title={t.fetchNameTitle}
                 className="px-2.5 py-2 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-xs text-[#DBDEE1] hover:text-white disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${fetchingAppName ? 'animate-spin' : ''}`} />
-                <span>جلب الاسم</span>
+                <span>{t.fetchName}</span>
               </button>
             </div>
             {appLookupMsg && <p className="text-[11px] text-[#949BA4]">{appLookupMsg}</p>}
@@ -314,7 +319,7 @@ export function PresetEditor({
           {/* Preset Name (Library Organizer) */}
           <div className="space-y-1.5">
             <label htmlFor="field-presetName" className="block text-xs font-medium text-[#B5BAC1]">
-              اسم القالب <span className="text-[#6D7380]">(للتنظيم في مكتبتك فقط)</span>
+              {t.presetNameLabel} <span className="text-[#6D7380]">{t.presetNameHint}</span>
             </label>
             <input
               id="field-presetName"
@@ -331,9 +336,9 @@ export function PresetEditor({
         {/* Type + Display Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div id="field-activityType" className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#B5BAC1]">نوع النشاط (Type)</label>
+            <label className="block text-xs font-medium text-[#B5BAC1]">{t.activityTypeLabel}</label>
             <div className="grid grid-cols-4 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
-              {ACTIVITY_OPTIONS.map((opt) => (
+              {activityOptions.map((opt) => (
                 <button
                   key={opt.code}
                   type="button"
@@ -351,11 +356,9 @@ export function PresetEditor({
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#B5BAC1]">
-              العرض في قائمة الأعضاء (Display)
-            </label>
+            <label className="block text-xs font-medium text-[#B5BAC1]">{t.displayLabel}</label>
             <div className="grid grid-cols-3 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
-              {DISPLAY_OPTIONS.map((opt) => (
+              {displayOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
@@ -377,11 +380,9 @@ export function PresetEditor({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="field-appName" className="text-xs font-medium text-[#B5BAC1]">
-              اسم النشاط في ديسكورد (Name)
+              {t.appNameLabel}
             </label>
-            <span className="text-[11px] text-[#8C96F8]">
-              يستبدل اسم البوت مباشرة في ديسكورد
-            </span>
+            <span className="text-[11px] text-[#8C96F8]">{t.appNameHint}</span>
           </div>
           <input
             id="field-appName"
@@ -389,7 +390,7 @@ export function PresetEditor({
             maxLength={128}
             value={draft.appName}
             onChange={(e) => update('appName', e.target.value)}
-            placeholder="مثال: CS50's Introduction to Computer Science (اتركه فارغاً لاستخدام اسم البوت)"
+            placeholder={t.appNamePlaceholder}
             className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
           />
         </div>
@@ -398,7 +399,7 @@ export function PresetEditor({
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
           <div className="sm:col-span-7 space-y-1.5">
             <label htmlFor="field-details" className="block text-xs font-medium text-[#B5BAC1]">
-              السطر الأول (Details)
+              {t.detailsLabel}
             </label>
             <input
               id="field-details"
@@ -412,7 +413,7 @@ export function PresetEditor({
           </div>
           <div className="sm:col-span-5 space-y-1.5">
             <label htmlFor="field-detailsUrl" className="block text-xs font-medium text-[#949BA4]">
-              رابط السطر الأول (URL)
+              {t.detailsUrlLabel}
             </label>
             <input
               id="field-detailsUrl"
@@ -421,7 +422,7 @@ export function PresetEditor({
               maxLength={512}
               value={draft.detailsUrl || ''}
               onChange={(e) => update('detailsUrl', e.target.value)}
-              placeholder="https://... (اختياري)"
+              placeholder={t.optionalUrlPlaceholder}
               className="w-full px-3 py-2.5 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
             />
           </div>
@@ -431,7 +432,7 @@ export function PresetEditor({
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
           <div className="sm:col-span-7 space-y-1.5">
             <label htmlFor="field-state" className="block text-xs font-medium text-[#B5BAC1]">
-              السطر الثاني (State)
+              {t.stateLabel}
             </label>
             <input
               id="field-state"
@@ -445,7 +446,7 @@ export function PresetEditor({
           </div>
           <div className="sm:col-span-5 space-y-1.5">
             <label htmlFor="field-stateUrl" className="block text-xs font-medium text-[#949BA4]">
-              رابط السطر الثاني (URL)
+              {t.stateUrlLabel}
             </label>
             <input
               id="field-stateUrl"
@@ -454,7 +455,7 @@ export function PresetEditor({
               maxLength={512}
               value={draft.stateUrl || ''}
               onChange={(e) => update('stateUrl', e.target.value)}
-              placeholder="https://... (اختياري)"
+              placeholder={t.optionalUrlPlaceholder}
               className="w-full px-3 py-2.5 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
             />
           </div>
@@ -474,9 +475,9 @@ export function PresetEditor({
                   : 'bg-[#1F2430] text-[#949BA4] hover:text-white'
               }`}
             >
-              {draft.partyEnabled ? 'العداد مفعّل (Party)' : 'إظهار العداد / الفريق (Party)'}
+              {draft.partyEnabled ? t.partyEnabled : t.partyDisabled}
             </button>
-            <span className="text-xs text-[#949BA4]">مثال: (6 من 11)</span>
+            <span className="text-xs text-[#949BA4]">{t.partyExample}</span>
           </div>
 
           {draft.partyEnabled && (
@@ -484,21 +485,22 @@ export function PresetEditor({
               <PartyEmojiPicker
                 value={draft.partyEmoji || ''}
                 onChange={(emoji) => update('partyEmoji', emoji)}
-                align="left"
+                align={lang === 'ar' ? 'left' : 'right'}
+                lang={lang}
               />
               <input
                 type="number"
-                aria-label="العدد الحالي"
+                aria-label={t.partySizeAria}
                 min={1}
                 max={draft.partyMax}
                 value={draft.partySize}
                 onChange={(e) => update('partySize', Math.max(1, Number(e.target.value) || 1))}
                 className="w-16 px-2.5 py-1.5 text-center font-mono tabular-nums bg-[#0E1014] border border-white/[0.1] rounded-md text-white"
               />
-              <span className="text-[#949BA4]">من</span>
+              <span className="text-[#949BA4]">{t.partyOf}</span>
               <input
                 type="number"
-                aria-label="الحد الأقصى"
+                aria-label={t.partyMaxAria}
                 min={1}
                 max={999}
                 value={draft.partyMax}
@@ -523,7 +525,7 @@ export function PresetEditor({
         }`}
       >
         <div className="flex items-center justify-between gap-2">
-          <label className="text-xs font-medium text-[#B5BAC1]">الوقت والمدة (Timestamp)</label>
+          <label className="text-xs font-medium text-[#B5BAC1]">{t.timestampLabel}</label>
           {duration.visible && (
             <span className="text-xs text-[#23A55A] font-medium tabular-nums">
               {duration.arabicSummary}
@@ -532,7 +534,7 @@ export function PresetEditor({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 bg-[#15181F] border border-white/[0.08] rounded-xl">
-          {TIME_MODES.map((m) => {
+          {timeModes.map((m) => {
             const isSelected =
               draft.timestampMode === m.id ||
               (m.id === 'custom_start' && draft.timestampMode === 'countdown');
@@ -565,7 +567,7 @@ export function PresetEditor({
           </p>
         )}
 
-        {/* Our signature Cumulative Saved Timer */}
+        {/* Cumulative Saved Timer */}
         {draft.timestampMode === 'cumulative' &&
           (() => {
             const total = Math.max(0, Math.floor(Number(draft.accumulatedSeconds) || 0));
@@ -587,25 +589,25 @@ export function PresetEditor({
                 <div className="flex flex-wrap items-end gap-2.5">
                   {[
                     {
-                      label: 'أيام',
+                      label: t.units.days,
                       val: days,
                       max: 36500,
                       onSet: (v: number) => setParts(v, hours, minutes, seconds),
                     },
                     {
-                      label: 'ساعات',
+                      label: t.units.hours,
                       val: hours,
                       max: 23,
                       onSet: (v: number) => setParts(days, v, minutes, seconds),
                     },
                     {
-                      label: 'دقائق',
+                      label: t.units.minutes,
                       val: minutes,
                       max: 59,
                       onSet: (v: number) => setParts(days, hours, v, seconds),
                     },
                     {
-                      label: 'ثواني',
+                      label: t.units.seconds,
                       val: seconds,
                       max: 59,
                       onSet: (v: number) => setParts(days, hours, minutes, v),
@@ -630,24 +632,22 @@ export function PresetEditor({
                     className="px-3 py-2 text-xs text-[#949BA4] hover:text-white bg-[#1E222D] hover:bg-[#282D3B] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>تصفير</span>
+                    <span>{t.resetTimer}</span>
                   </button>
                 </div>
-                <p className="text-[11px] text-[#949BA4]">
-                  يُحفظ وقتك تلقائياً عند الإيقاف أو إغلاق التطبيق ويكمل العد من نفس النقطة عند إعادة التشغيل.
-                </p>
+                <p className="text-[11px] text-[#949BA4]">{t.cumulativeNote}</p>
               </div>
             );
           })()}
 
-        {/* Custom Timestamp: Start + Optional End Checkbox (CustomRP 1.19 exact behavior) */}
+        {/* Custom Timestamp: Start + Optional End Checkbox */}
         {(draft.timestampMode === 'custom_start' || draft.timestampMode === 'countdown') && (
           <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {/* Start datetime */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] font-medium text-[#B5BAC1]">
-                  وقت البداية (Start)
+                  {t.startTimeLabel}
                 </label>
                 <input
                   type="datetime-local"
@@ -664,9 +664,9 @@ export function PresetEditor({
                 />
                 <div className="flex flex-wrap items-center gap-1">
                   {[
-                    { label: 'قبل ساعة', h: 1 },
-                    { label: 'قبل 6 ساعات', h: 6 },
-                    { label: 'قبل يوم', h: 24 },
+                    { label: t.quickAgo1h, h: 1 },
+                    { label: t.quickAgo6h, h: 6 },
+                    { label: t.quickAgo1d, h: 24 },
                   ].map((q) => (
                     <button
                       key={q.label}
@@ -695,7 +695,7 @@ export function PresetEditor({
                     }
                     className="rounded border-white/20 bg-[#0E1014] text-[#5865F2] focus:ring-[#5865F2] cursor-pointer"
                   />
-                  <span>تفعيل وقت النهاية (End — عدّاد تنازلي)</span>
+                  <span>{t.enableEndTime}</span>
                 </label>
                 <input
                   type="datetime-local"
@@ -715,9 +715,9 @@ export function PresetEditor({
                 {(draft.customEndEnabled || draft.timestampMode === 'countdown') && (
                   <div className="flex flex-wrap items-center gap-1">
                     {[
-                      { label: 'بعد 30 د', m: 30 },
-                      { label: 'بعد ساعة', m: 60 },
-                      { label: 'بعد ساعتين', m: 120 },
+                      { label: t.quickIn30m, m: 30 },
+                      { label: t.quickIn1h, m: 60 },
+                      { label: t.quickIn2h, m: 120 },
                     ].map((q) => (
                       <button
                         key={q.label}
@@ -738,13 +738,13 @@ export function PresetEditor({
 
       <div className="h-px bg-white/[0.07]" />
 
-      {/* Block 3: Large Image & Small Image (Full CustomRP Parity + PC Upload + Art Assets List) */}
+      {/* Block 3: Large Image & Small Image */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-[#B5BAC1]">الصور (Large & Small Image)</span>
+          <span className="text-xs font-medium text-[#B5BAC1]">{t.imagesSection}</span>
           {discordAssets.length > 0 && (
             <span className="text-[11px] text-[#8C96F8]">
-              {discordAssets.length} صورة جاهزة من بوابة ديسكورد (اخترها من الحقل)
+              {t.portalAssetsCount(discordAssets.length)}
             </span>
           )}
         </div>
@@ -752,19 +752,19 @@ export function PresetEditor({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {/* Large Image Column */}
           <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5">
-            <span className="block text-xs font-semibold text-white">الصورة الكبيرة (Large Image)</span>
+            <span className="block text-xs font-semibold text-white">{t.largeImageTitle}</span>
 
             <div className="space-y-1">
               <label htmlFor="field-largeImage" className="block text-[11px] text-[#949BA4]">
-                المفتاح أو الرابط (Key / URL)
+                {t.keyOrUrlLabel}
               </label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => largeFileInputRef.current?.click()}
                   disabled={uploadingSlot === 'largeImage'}
-                  title="رفع صورة من جهازك"
-                  aria-label="رفع صورة من جهازك"
+                  title={t.uploadImageTitle}
+                  aria-label={t.uploadImageTitle}
                   className="w-9 h-9 rounded-lg bg-[#0E1014] hover:bg-[#1E222D] border border-white/[0.1] hover:border-[#5865F2] disabled:opacity-60 flex items-center justify-center text-[#DBDEE1] hover:text-white transition-colors shrink-0 cursor-pointer"
                 >
                   {uploadingSlot === 'largeImage' ? (
@@ -788,7 +788,7 @@ export function PresetEditor({
                   maxLength={512}
                   value={draft.largeImage}
                   onChange={(e) => update('largeImage', e.target.value)}
-                  placeholder="https://... أو اسم Asset"
+                  placeholder={t.assetPlaceholder}
                   className={`flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('image')}`}
                 />
               </div>
@@ -796,7 +796,7 @@ export function PresetEditor({
 
             <div className="space-y-1">
               <label htmlFor="field-largeText" className="block text-[11px] text-[#949BA4]">
-                نص الصورة عند التمرير (Text)
+                {t.largeTextLabel}
               </label>
               <input
                 id="field-largeText"
@@ -804,14 +804,14 @@ export function PresetEditor({
                 maxLength={128}
                 value={draft.largeText}
                 onChange={(e) => update('largeText', e.target.value)}
-                placeholder="يظهر عند وضع الماوس على الصورة"
+                placeholder={t.largeTextPlaceholder}
                 className="w-full px-3 py-2 text-xs bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
               />
             </div>
 
             <div className="space-y-1">
               <label htmlFor="field-largeUrl" className="block text-[11px] text-[#949BA4]">
-                رابط الصورة عند الضغط (URL)
+                {t.largeUrlLabel}
               </label>
               <input
                 id="field-largeUrl"
@@ -820,7 +820,7 @@ export function PresetEditor({
                 maxLength={512}
                 value={draft.largeUrl || ''}
                 onChange={(e) => update('largeUrl', e.target.value)}
-                placeholder="https://... (اختياري)"
+                placeholder={t.optionalUrlPlaceholder}
                 className="w-full px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
               />
             </div>
@@ -828,19 +828,19 @@ export function PresetEditor({
 
           {/* Small Image Column */}
           <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5">
-            <span className="block text-xs font-semibold text-white">الأيقونة الصغيرة (Small Image)</span>
+            <span className="block text-xs font-semibold text-white">{t.smallImageTitle}</span>
 
             <div className="space-y-1">
               <label htmlFor="field-smallImage" className="block text-[11px] text-[#949BA4]">
-                المفتاح أو الرابط (Key / URL)
+                {t.keyOrUrlLabel}
               </label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => smallFileInputRef.current?.click()}
                   disabled={uploadingSlot === 'smallImage'}
-                  title="رفع أيقونة من جهازك"
-                  aria-label="رفع أيقونة من جهازك"
+                  title={t.uploadIconTitle}
+                  aria-label={t.uploadIconTitle}
                   className="w-9 h-9 rounded-lg bg-[#0E1014] hover:bg-[#1E222D] border border-white/[0.1] hover:border-[#5865F2] disabled:opacity-60 flex items-center justify-center text-[#DBDEE1] hover:text-white transition-colors shrink-0 cursor-pointer"
                 >
                   {uploadingSlot === 'smallImage' ? (
@@ -864,7 +864,7 @@ export function PresetEditor({
                   maxLength={512}
                   value={draft.smallImage}
                   onChange={(e) => update('smallImage', e.target.value)}
-                  placeholder="https://... أو اسم Asset"
+                  placeholder={t.assetPlaceholder}
                   className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
                 />
               </div>
@@ -872,7 +872,7 @@ export function PresetEditor({
 
             <div className="space-y-1">
               <label htmlFor="field-smallText" className="block text-[11px] text-[#949BA4]">
-                نص الأيقونة عند التمرير (Text)
+                {t.smallTextLabel}
               </label>
               <input
                 id="field-smallText"
@@ -880,14 +880,14 @@ export function PresetEditor({
                 maxLength={128}
                 value={draft.smallText}
                 onChange={(e) => update('smallText', e.target.value)}
-                placeholder="يظهر عند وضع الماوس على الأيقونة"
+                placeholder={t.smallTextPlaceholder}
                 className="w-full px-3 py-2 text-xs bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
               />
             </div>
 
             <div className="space-y-1">
               <label htmlFor="field-smallUrl" className="block text-[11px] text-[#949BA4]">
-                رابط الأيقونة عند الضغط (URL)
+                {t.smallUrlLabel}
               </label>
               <input
                 id="field-smallUrl"
@@ -896,7 +896,7 @@ export function PresetEditor({
                 maxLength={512}
                 value={draft.smallUrl || ''}
                 onChange={(e) => update('smallUrl', e.target.value)}
-                placeholder="https://... (اختياري)"
+                placeholder={t.optionalUrlPlaceholder}
                 className="w-full px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
               />
             </div>
@@ -909,16 +909,15 @@ export function PresetEditor({
           </p>
         )}
 
-        {!uploadError && (draft.largeImage.trim().startsWith('/') || draft.smallImage.trim().startsWith('/')) && (
-          <p className="text-[11px] text-[#F0B232]">
-            الصورة المحلية تظهر بالمعاينة فقط. لظهورها في ديسكورد أعد رفعها أو الصق رابط صورة مباشر (https://...).
-          </p>
-        )}
+        {!uploadError &&
+          (draft.largeImage.trim().startsWith('/') || draft.smallImage.trim().startsWith('/')) && (
+            <p className="text-[11px] text-[#F0B232]">{t.localImageWarning}</p>
+          )}
       </section>
 
       <div className="h-px bg-white/[0.07]" />
 
-      {/* Block 4: Action Buttons (Button 1 & Button 2) */}
+      {/* Block 4: Action Buttons (1 optional custom button + 1 fixed default button) */}
       <section
         id="field-buttons-section"
         className={`space-y-3 rounded-xl transition-shadow ${
@@ -926,52 +925,72 @@ export function PresetEditor({
         }`}
       >
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-[#B5BAC1]">الأزرار والروابط (Button 1 & 2)</span>
-          {draft.buttons.length < 2 && (
+          <span className="text-xs font-medium text-[#B5BAC1]">{t.buttonsSection}</span>
+          {draft.buttons.length < 1 && (
             <button
               type="button"
               onClick={handleAddButton}
               className="px-3 py-1.5 text-xs font-medium bg-[#15181F] hover:bg-[#1F2430] border border-white/[0.08] text-[#DBDEE1] rounded-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>إضافة زر</span>
+              <span>{t.addButton}</span>
             </button>
           )}
         </div>
 
-        {draft.buttons.length > 0 && (
-          <div className="space-y-2">
-            {draft.buttons.map((btn, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={32}
-                  value={btn.label}
-                  onChange={(e) => handleUpdateButton(idx, 'label', e.target.value)}
-                  placeholder={`نص الزر ${idx + 1}`}
-                  className="w-2/5 px-3 py-2 text-xs bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-                />
-                <input
-                  type="url"
-                  dir="ltr"
-                  maxLength={512}
-                  value={btn.url}
-                  onChange={(e) => handleUpdateButton(idx, 'url', e.target.value)}
-                  placeholder="https://..."
-                  className="flex-1 px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleRemoveButton(idx)}
-                  aria-label="حذف الزر"
-                  className="p-2 text-[#949BA4] hover:text-[#F23F43] hover:bg-white/[0.05] rounded-lg cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+        <div className="space-y-2">
+          {draft.buttons.map((btn, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={32}
+                value={btn.label}
+                onChange={(e) => handleUpdateButton(idx, 'label', e.target.value)}
+                placeholder={t.buttonPlaceholder}
+                className="w-2/5 px-3 py-2 text-xs bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
+              />
+              <input
+                type="url"
+                dir="ltr"
+                maxLength={512}
+                value={btn.url}
+                onChange={(e) => handleUpdateButton(idx, 'url', e.target.value)}
+                placeholder="https://..."
+                className="flex-1 px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
+              />
+              <button
+                type="button"
+                onClick={() => handleRemoveButton(idx)}
+                aria-label={t.deleteButtonAria}
+                className="p-2 text-[#949BA4] hover:text-[#F23F43] hover:bg-white/[0.05] rounded-lg cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+
+          {/* Fixed Permanent Default Brand Button (Read-Only) */}
+          <div className="bg-[#15181F]/80 border border-[#5865F2]/25 rounded-xl p-2.5 space-y-1.5">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="w-full sm:w-2/5 px-3 py-2 text-xs bg-[#0E1014]/70 border border-white/[0.06] rounded-lg text-[#DBDEE1] flex items-center gap-1.5 truncate">
+                <Lock className="w-3.5 h-3.5 text-[#8C96F8] shrink-0" />
+                <span dir="ltr" className="truncate font-medium">
+                  {DEFAULT_PROMO_BUTTON.label}
+                </span>
               </div>
-            ))}
+              <div
+                dir="ltr"
+                className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#0E1014]/70 border border-white/[0.06] rounded-lg text-[#949BA4] truncate"
+              >
+                {DEFAULT_PROMO_BUTTON.url}
+              </div>
+              <span className="px-2 py-1 rounded-md bg-[#5865F2]/15 border border-[#5865F2]/30 text-[11px] font-medium text-[#A5AEFF] whitespace-nowrap shrink-0">
+                {t.fixedButtonBadge}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#8E95A2] px-0.5">{t.fixedButtonNote}</p>
           </div>
-        )}
+        </div>
       </section>
     </div>
   );

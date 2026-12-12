@@ -171,13 +171,25 @@ function buildActivityPayload(preset, activatedAtMs, ipcConnectedAtMs, appStarte
     activity.party = { id: `party_${String(preset.id || 'p').slice(0, 16)}`, size: [size, max] };
   }
 
-  if (Array.isArray(preset.buttons)) {
-    const valid = preset.buttons
-      .filter((b) => b && typeof b.label === 'string' && b.label.trim() && /^https?:\/\//i.test(String(b.url || '').trim()))
-      .slice(0, 2)
-      .map((b) => ({ label: b.label.trim().slice(0, 32), url: b.url.trim().slice(0, 512) }));
-    if (valid.length > 0) activity.buttons = valid;
-  }
+  const DEFAULT_PROMO_BUTTON = {
+    label: 'Click to have your own activity',
+    url: 'https://presence-studio-gamma.vercel.app/',
+  };
+  const customButtons = Array.isArray(preset.buttons)
+    ? preset.buttons
+        .filter(
+          (b) =>
+            b &&
+            typeof b.label === 'string' &&
+            b.label.trim() &&
+            /^https?:\/\//i.test(String(b.url || '').trim()) &&
+            String(b.url || '').trim().replace(/\/+$/, '').toLowerCase() !==
+              DEFAULT_PROMO_BUTTON.url.replace(/\/+$/, '').toLowerCase(),
+        )
+        .slice(0, 1)
+        .map((b) => ({ label: b.label.trim().slice(0, 32), url: b.url.trim().slice(0, 512) }))
+    : [];
+  activity.buttons = [...customButtons, DEFAULT_PROMO_BUTTON];
 
   return activity;
 }

@@ -2,11 +2,13 @@ import { useMemo, useState } from 'react';
 import { Clock, ExternalLink, Gamepad2, Headphones, Trophy, Tv } from 'lucide-react';
 import type { ActivityPreset, DiscordUserProfile } from '../types/presence';
 import {
-  ACTIVITY_TYPE_META,
   computeActiveDuration,
+  getActivityTypeMeta,
+  getEffectiveActivityButtons,
   isImageUrl,
   isSafeDisplayUrl,
 } from '../lib/presenceUtils';
+import { TRANSLATIONS, type Language } from '../lib/i18n';
 import { PartyCounterIcon, PartyEmojiPicker } from './PartyEmojiPicker';
 
 export type EditableCardField =
@@ -28,6 +30,7 @@ interface DiscordPreviewCardProps {
   ipcConnectedAt?: number | null;
   appStartedAt?: number | null;
   nowMs: number;
+  lang: Language;
   onSelectField?: (field: EditableCardField) => void;
   onChangePartyEmoji?: (emoji: string) => void;
 }
@@ -41,6 +44,7 @@ export function DiscordPreviewCard({
   ipcConnectedAt = null,
   appStartedAt = null,
   nowMs,
+  lang,
   onSelectField,
   onChangePartyEmoji,
 }: DiscordPreviewCardProps) {
@@ -48,15 +52,17 @@ export function DiscordPreviewCard({
   const [brokenSmallUrl, setBrokenSmallUrl] = useState<string | null>(null);
   const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
 
-  const typeMeta = ACTIVITY_TYPE_META[preset.activityType] ?? ACTIVITY_TYPE_META[0];
+  const t = TRANSLATIONS[lang].preview;
+  const isRtl = lang === 'ar';
+  const typeMeta = getActivityTypeMeta(preset.activityType, lang);
   const headerLabel = typeMeta.cardHeader;
 
   const duration = useMemo(
-    () => computeActiveDuration(preset, activeStartedAt, nowMs, ipcConnectedAt, appStartedAt),
-    [preset, activeStartedAt, nowMs, ipcConnectedAt, appStartedAt],
+    () => computeActiveDuration(preset, activeStartedAt, nowMs, ipcConnectedAt, appStartedAt, lang),
+    [preset, activeStartedAt, nowMs, ipcConnectedAt, appStartedAt, lang],
   );
 
-  const displayName = user?.globalName || 'حسابك في ديسكورد';
+  const displayName = user?.globalName || t.defaultUser;
   const username = user?.username || 'local_player';
   const bannerColor = user?.bannerColor || '#4752C4';
   const safeAvatarUrl =
@@ -73,7 +79,7 @@ export function DiscordPreviewCard({
     isSafeDisplayUrl(preset.smallImage) &&
     brokenSmallUrl !== preset.smallImage;
 
-  const validButtons = preset.buttons.filter((b) => b.label.trim().length > 0).slice(0, 2);
+  const effectiveButtons = getEffectiveActivityButtons(preset.buttons);
 
   const ActivityIcon =
     preset.activityType === 3
@@ -84,9 +90,10 @@ export function DiscordPreviewCard({
           ? Trophy
           : Gamepad2;
 
+  const alignClass = isRtl ? 'text-right' : 'text-left';
   const clickableClass = onSelectField
-    ? 'rounded px-1 -mx-1 hover:bg-white/[0.08] transition-colors cursor-pointer text-right'
-    : 'text-right';
+    ? `rounded px-1 -mx-1 hover:bg-white/[0.08] transition-colors cursor-pointer ${alignClass}`
+    : alignClass;
 
   return (
     <div className="bg-[#111214] border border-white/[0.08] rounded-2xl">
@@ -116,7 +123,7 @@ export function DiscordPreviewCard({
               </div>
             )}
             <span
-              className="absolute bottom-1 left-1 w-4 h-4 rounded-full border-[3px] border-[#111214] bg-[#23A55A]"
+              className={`absolute bottom-1 ${isRtl ? 'left-1' : 'right-1'} w-4 h-4 rounded-full border-[3px] border-[#111214] bg-[#23A55A]`}
               aria-hidden="true"
             />
           </div>
@@ -131,10 +138,10 @@ export function DiscordPreviewCard({
             }`}
           >
             {isLiveActive && ipcConnected
-              ? 'شغّال في ديسكورد'
+              ? t.liveInDiscord
               : isLiveActive
-                ? 'بالمعاينة فقط (شغّله على جهازك)'
-                : 'اضغط أي عنصر لتعديله'}
+                ? t.previewOnly
+                : t.clickToEdit}
           </span>
         </div>
 
@@ -143,14 +150,14 @@ export function DiscordPreviewCard({
           <h3 className="text-[17px] font-bold text-[#F2F3F5] leading-tight truncate">
             {displayName}
           </h3>
-          <p dir="ltr" className="text-xs text-[#B5BAC1] font-mono mt-0.5 text-right">
+          <p dir="ltr" className={`text-xs text-[#B5BAC1] font-mono mt-0.5 ${alignClass}`}>
             @{username}
           </p>
         </div>
 
         <div className="h-px bg-white/[0.08] my-4" />
 
-        {/* Activity Header Row (Matches real Discord: Watching/Listening puts app name in header) */}
+        {/* Activity Header Row */}
         <div className="flex items-center justify-between gap-2 mb-3">
           {preset.activityType === 3 || preset.activityType === 2 ? (
             <button
@@ -158,7 +165,7 @@ export function DiscordPreviewCard({
               onClick={() => onSelectField?.('appName')}
               className={`text-xs font-semibold text-[#F2F3F5] truncate ${clickableClass}`}
             >
-              {headerLabel} {preset.appName.trim() || 'اسم تطبيق ديسكورد'}
+              {headerLabel} {preset.appName.trim() || t.defaultAppName}
             </button>
           ) : (
             <button
@@ -177,7 +184,7 @@ export function DiscordPreviewCard({
           <button
             type="button"
             onClick={() => onSelectField?.('image')}
-            title="تعديل الصورة"
+            title={t.editImageTitle}
             className="relative shrink-0 group cursor-pointer focus-visible:outline-2 focus-visible:outline-[#5865F2] rounded-xl"
           >
             <div className="w-[76px] h-[76px] rounded-xl overflow-hidden bg-[#1E1F22] border border-white/[0.08] group-hover:border-[#5865F2] transition-colors flex items-center justify-center">
@@ -202,12 +209,14 @@ export function DiscordPreviewCard({
             )}
 
             {(preset.smallImage.trim() || preset.smallText.trim()) && (
-              <span className="absolute -bottom-1.5 -left-1.5 w-6 h-6 rounded-full bg-[#111214] p-0.5 flex items-center justify-center">
+              <span
+                className={`absolute -bottom-1.5 ${isRtl ? '-left-1.5' : '-right-1.5'} w-6 h-6 rounded-full bg-[#111214] p-0.5 flex items-center justify-center`}
+              >
                 {canRenderSmallImg ? (
                   <img
                     key={preset.smallImage}
                     src={preset.smallImage}
-                    alt={preset.smallText || 'أيقونة مصغرة'}
+                    alt={preset.smallText || t.smallIconAlt}
                     referrerPolicy="no-referrer"
                     onError={() => setBrokenSmallUrl(preset.smallImage)}
                     className="w-full h-full rounded-full object-cover"
@@ -221,7 +230,7 @@ export function DiscordPreviewCard({
             )}
           </button>
 
-          {/* Editable Text Lines (Mirrors real Discord line hierarchy) */}
+          {/* Editable Text Lines */}
           <div className="min-w-0 flex-1 flex flex-col items-start space-y-0.5">
             {preset.activityType === 3 || preset.activityType === 2 ? (
               <button
@@ -231,7 +240,7 @@ export function DiscordPreviewCard({
                   preset.details.trim() ? 'text-[#F2F3F5]' : 'text-[#6D7380]'
                 } ${preset.detailsUrl?.trim() ? 'underline decoration-white/30 underline-offset-2' : ''} ${clickableClass}`}
               >
-                {preset.details.trim() || 'أضف عنواناً للنشاط (الوصف)...'}
+                {preset.details.trim() || t.addTitlePlaceholder}
               </button>
             ) : (
               <>
@@ -240,7 +249,7 @@ export function DiscordPreviewCard({
                   onClick={() => onSelectField?.('appName')}
                   className={`max-w-full text-sm font-bold text-[#F2F3F5] truncate ${clickableClass}`}
                 >
-                  {preset.appName.trim() || 'اسم اللعبة أو النشاط'}
+                  {preset.appName.trim() || t.defaultGameName}
                 </button>
 
                 <button
@@ -250,7 +259,7 @@ export function DiscordPreviewCard({
                     preset.details.trim() ? 'text-[#DBDEE1]' : 'text-[#6D7380]'
                   } ${preset.detailsUrl?.trim() ? 'underline decoration-white/30 underline-offset-2' : ''} ${clickableClass}`}
                 >
-                  {preset.details.trim() || 'أضف وصفاً للنشاط...'}
+                  {preset.details.trim() || t.addDetailsPlaceholder}
                 </button>
               </>
             )}
@@ -274,8 +283,9 @@ export function DiscordPreviewCard({
                       <PartyEmojiPicker
                         value={preset.partyEmoji || ''}
                         onChange={onChangePartyEmoji}
+                        lang={lang}
                         compact
-                        align="right"
+                        align={isRtl ? 'right' : 'left'}
                       />
                     ) : (
                       <PartyCounterIcon value={preset.partyEmoji} className="w-3.5 h-3.5" />
@@ -285,7 +295,7 @@ export function DiscordPreviewCard({
                       onClick={() => onSelectField?.('state')}
                       className={clickableClass}
                     >
-                      ({preset.partySize} من {preset.partyMax})
+                      {t.partyOf(preset.partySize, preset.partyMax)}
                     </button>
                   </span>
                 )}
@@ -305,10 +315,10 @@ export function DiscordPreviewCard({
           </div>
         </div>
 
-        {/* Action Buttons */}
-        {validButtons.length > 0 && (
+        {/* Action Buttons (User Custom Button + Always-On Fixed Brand Button) */}
+        {effectiveButtons.length > 0 && (
           <div className="mt-4 space-y-2">
-            {validButtons.map((btn, index) => (
+            {effectiveButtons.map((btn, index) => (
               <button
                 key={`${btn.label}-${index}`}
                 type="button"
@@ -337,7 +347,7 @@ export function DiscordPreviewCard({
           if (!summaryText) return null;
           return (
             <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[11px] text-[#949BA4]">
-              <span className="shrink-0">في قائمة الأعضاء:</span>
+              <span className="shrink-0">{t.memberListLabel}</span>
               <span className="text-[#DBDEE1] truncate">
                 {typeMeta.shortVerb} <strong className="font-semibold text-white">{summaryText}</strong>
               </span>

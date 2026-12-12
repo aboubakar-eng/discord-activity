@@ -1,4 +1,25 @@
-import type { ActivityPreset, ActivityTypeCode } from '../types/presence';
+import type { ActivityButton, ActivityPreset, ActivityTypeCode } from '../types/presence';
+import type { Language } from './i18n';
+
+export const DEFAULT_PROMO_BUTTON: ActivityButton = {
+  label: 'Click to have your own activity',
+  url: 'https://presence-studio-gamma.vercel.app/',
+};
+
+export function getEffectiveActivityButtons(userButtons: ActivityButton[]): ActivityButton[] {
+  const normalizedPromoUrl = DEFAULT_PROMO_BUTTON.url.replace(/\/+$/, '').toLowerCase();
+  const custom = (Array.isArray(userButtons) ? userButtons : [])
+    .filter(
+      (b) =>
+        b &&
+        typeof b.label === 'string' &&
+        b.label.trim().length > 0 &&
+        b.url.trim().replace(/\/+$/, '').toLowerCase() !== normalizedPromoUrl,
+    )
+    .slice(0, 1)
+    .map((b) => ({ label: b.label.trim().slice(0, 32), url: b.url.trim() }));
+  return [...custom, DEFAULT_PROMO_BUTTON];
+}
 
 export function isTrustedOAuthOrigin(origin: string): boolean {
   return origin === window.location.origin;
@@ -33,6 +54,41 @@ export const ACTIVITY_TYPE_META: Record<
     shortVerb: 'يتنافس',
   },
 };
+
+export const ACTIVITY_TYPE_META_EN: Record<
+  ActivityTypeCode,
+  {
+    label: string;
+    cardHeader: string;
+    shortVerb: string;
+  }
+> = {
+  0: {
+    label: 'Playing',
+    cardHeader: 'Playing',
+    shortVerb: 'Playing',
+  },
+  3: {
+    label: 'Watching',
+    cardHeader: 'Watching',
+    shortVerb: 'Watching',
+  },
+  2: {
+    label: 'Listening to',
+    cardHeader: 'Listening to',
+    shortVerb: 'Listening to',
+  },
+  5: {
+    label: 'Competing in',
+    cardHeader: 'Competing in',
+    shortVerb: 'Competing in',
+  },
+};
+
+export function getActivityTypeMeta(type: ActivityTypeCode, lang: Language = 'ar') {
+  const table = lang === 'en' ? ACTIVITY_TYPE_META_EN : ACTIVITY_TYPE_META;
+  return table[type] ?? table[0];
+}
 
 export const GALLERY_ARTWORK = [
   {
@@ -121,13 +177,18 @@ export function computeActiveDuration(
   nowMs: number,
   ipcConnectedAtMs?: number | null,
   appStartedAtMs?: number | null,
+  lang: Language = 'ar',
 ): ComputedDuration {
+  const elapsedWord = lang === 'en' ? 'elapsed' : 'منقضية';
+  const leftWord = lang === 'en' ? 'left' : 'متبقية';
+  const totalWord = lang === 'en' ? 'total' : 'إجمالي';
+
   if (preset.timestampMode === 'none') {
     return {
       visible: false,
       isCountdown: false,
       clockText: '',
-      arabicSummary: 'العداد مخفي',
+      arabicSummary: lang === 'en' ? 'Timer hidden' : 'العداد مخفي',
       unixStart: null,
       unixEnd: null,
       totalSeconds: 0,
@@ -154,8 +215,8 @@ export function computeActiveDuration(
     return {
       visible: true,
       isCountdown: false,
-      clockText: `${clock24} منقضية`,
-      arabicSummary: `وقتك المحلي: ${clock24}`,
+      clockText: `${clock24} ${elapsedWord}`,
+      arabicSummary: lang === 'en' ? `Local time: ${clock24}` : `وقتك المحلي: ${clock24}`,
       unixStart: Math.floor(midnightMs / 1000),
       unixEnd: null,
       totalSeconds: diffSec,
@@ -169,8 +230,8 @@ export function computeActiveDuration(
     return {
       visible: true,
       isCountdown: true,
-      clockText: `${formatClock(diffSec)} متبقية`,
-      arabicSummary: formatArabicDuration(diffSec, true),
+      clockText: `${formatClock(diffSec)} ${leftWord}`,
+      arabicSummary: formatHumanDuration(diffSec, true, lang),
       unixStart: Math.floor((activeStartedAtMs ?? nowMs) / 1000),
       unixEnd: Math.floor(targetEnd / 1000),
       totalSeconds: diffSec,
@@ -186,8 +247,8 @@ export function computeActiveDuration(
     return {
       visible: true,
       isCountdown: false,
-      clockText: `${formatClock(totalSec)} ${activeStartedAtMs !== null ? 'منقضية' : 'إجمالي'}`,
-      arabicSummary: formatArabicDuration(totalSec, false),
+      clockText: `${formatClock(totalSec)} ${activeStartedAtMs !== null ? elapsedWord : totalWord}`,
+      arabicSummary: formatHumanDuration(totalSec, false, lang),
       unixStart: effectiveStartSec,
       unixEnd: null,
       totalSeconds: totalSec,
@@ -200,8 +261,8 @@ export function computeActiveDuration(
     return {
       visible: true,
       isCountdown: false,
-      clockText: `${formatClock(diffSec)} منقضية`,
-      arabicSummary: formatArabicDuration(diffSec, false),
+      clockText: `${formatClock(diffSec)} ${elapsedWord}`,
+      arabicSummary: formatHumanDuration(diffSec, false, lang),
       unixStart: Math.floor(startMs / 1000),
       unixEnd: null,
       totalSeconds: diffSec,
@@ -214,8 +275,8 @@ export function computeActiveDuration(
     return {
       visible: true,
       isCountdown: false,
-      clockText: `${formatClock(diffSec)} منقضية`,
-      arabicSummary: formatArabicDuration(diffSec, false),
+      clockText: `${formatClock(diffSec)} ${elapsedWord}`,
+      arabicSummary: formatHumanDuration(diffSec, false, lang),
       unixStart: Math.floor(startMs / 1000),
       unixEnd: null,
       totalSeconds: diffSec,
@@ -237,8 +298,8 @@ export function computeActiveDuration(
         return {
           visible: true,
           isCountdown: true,
-          clockText: `${formatClock(remSec)} متبقية`,
-          arabicSummary: formatArabicDuration(remSec, true),
+          clockText: `${formatClock(remSec)} ${leftWord}`,
+          arabicSummary: formatHumanDuration(remSec, true, lang),
           unixStart: Math.floor(startMs / 1000),
           unixEnd: Math.floor(parsedEnd / 1000),
           totalSeconds: remSec,
@@ -251,8 +312,8 @@ export function computeActiveDuration(
   return {
     visible: true,
     isCountdown: false,
-    clockText: `${formatClock(diffSec)} منقضية`,
-    arabicSummary: formatArabicDuration(diffSec, false),
+    clockText: `${formatClock(diffSec)} ${elapsedWord}`,
+    arabicSummary: formatHumanDuration(diffSec, false, lang),
     unixStart: Math.floor(startMs / 1000),
     unixEnd: null,
     totalSeconds: diffSec,
@@ -276,11 +337,23 @@ function formatClock(totalSeconds: number): string {
   return `${pad(minutes)}:${pad(seconds)}`;
 }
 
-function formatArabicDuration(totalSeconds: number, remaining: boolean): string {
+function formatHumanDuration(totalSeconds: number, remaining: boolean, lang: Language): string {
   const days = Math.floor(totalSeconds / 86400);
   const hours = Math.floor((totalSeconds % 86400) / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
+
+  if (lang === 'en') {
+    const parts: string[] = [];
+    if (days > 0) parts.push(`${days}d`);
+    if (hours > 0) parts.push(`${hours}h`);
+    if (minutes > 0) parts.push(`${minutes}m`);
+    if (parts.length === 0 || (days === 0 && hours === 0)) {
+      parts.push(`${seconds}s`);
+    }
+    const prefix = remaining ? 'Remaining: ' : 'Duration: ';
+    return `${prefix}${parts.join(' ')}`;
+  }
 
   const parts: string[] = [];
   if (days > 0) parts.push(`${days} يوم`);
@@ -396,12 +469,10 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
     };
   }
 
-  const validButtons = preset.buttons
-    .filter((b) => b.label.trim() && /^https?:\/\//i.test(b.url.trim()))
-    .slice(0, 2);
-  if (validButtons.length > 0) {
-    activity['buttons'] = validButtons;
-  }
+  const validUserButtons = preset.buttons.filter(
+    (b) => b.label.trim() && /^https?:\/\//i.test(b.url.trim()),
+  );
+  activity['buttons'] = getEffectiveActivityButtons(validUserButtons);
 
   return `#!/usr/bin/env node
 // مشغّل نشاط ديسكورد المحلي — يعمل مباشرة على جهازك بدون تثبيت أي حزم خارجية

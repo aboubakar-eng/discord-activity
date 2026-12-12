@@ -3,6 +3,7 @@ import {
   CopyPlus,
   Download,
   ExternalLink,
+  Languages,
   Loader2,
   LogIn,
   LogOut,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { ActivityPreset, DiscordUserProfile, RpcStatusResponse } from './types/presence';
 import { toDatetimeLocalValue } from './lib/presenceUtils';
+import { loadSavedLanguage, saveLanguage, TRANSLATIONS, type Language } from './lib/i18n';
 import { DiscordConnectModal } from './components/DiscordConnectModal';
 import { DesktopExeModal } from './components/DesktopExeModal';
 import { DiscordPreviewCard, type EditableCardField } from './components/DiscordPreviewCard';
@@ -54,20 +56,21 @@ const DEFAULT_RPC_STATUS: RpcStatusResponse = {
   isLocalhostRuntime: false,
 };
 
-function createBlankPreset(defaultAppId: string): ActivityPreset {
+function createBlankPreset(defaultAppId: string, lang: Language): ActivityPreset {
   const twoHoursAgo = toDatetimeLocalValue(new Date(Date.now() - 2 * 3600 * 1000));
   const twoHoursLater = toDatetimeLocalValue(new Date(Date.now() + 2 * 3600 * 1000));
+  const isEn = lang === 'en';
   return {
     id: `draft-${Date.now()}`,
-    presetName: 'قالب جديد',
+    presetName: isEn ? 'New Preset' : 'قالب جديد',
     applicationId: defaultAppId,
     appName: 'Valorant Ranked',
     activityType: 0,
     statusDisplayType: 2,
     customHeader: '',
-    details: 'رانك تنافسي مع الشباب',
+    details: isEn ? 'Competitive queue with friends' : 'رانك تنافسي مع الشباب',
     detailsUrl: '',
-    state: 'في اللوبي',
+    state: isEn ? 'In Lobby' : 'في اللوبي',
     stateUrl: '',
     timestampMode: 'cumulative',
     accumulatedSeconds: 0,
@@ -90,6 +93,9 @@ function createBlankPreset(defaultAppId: string): ActivityPreset {
 }
 
 export default function App() {
+  const [lang, setLang] = useState<Language>(() => loadSavedLanguage());
+  const t = TRANSLATIONS[lang];
+
   const [bootLoading, setBootLoading] = useState(true);
   const [authStatus, setAuthStatus] = useState<AuthStatusPayload>({
     connected: false,
@@ -101,7 +107,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ViewTab>('editor');
   const [presets, setPresets] = useState<ActivityPreset[]>([]);
-  const [draft, setDraft] = useState<ActivityPreset>(() => createBlankPreset(''));
+  const [draft, setDraft] = useState<ActivityPreset>(() => createBlankPreset('', loadSavedLanguage()));
   const [rpcStatus, setRpcStatus] = useState<RpcStatusResponse>(DEFAULT_RPC_STATUS);
 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
@@ -118,20 +124,27 @@ export default function App() {
   const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
   const lastUpdateCheckRef = useRef<number>(0);
 
+  // Sync HTML lang/dir and persist selected language
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    saveLanguage(lang);
+  }, [lang]);
+
   const showToast = useCallback((kind: 'success' | 'info' | 'error', text: string) => {
     setToast({ kind, text });
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3200);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(timer);
   }, [toast]);
 
   useEffect(() => {
     if (!highlightedField) return;
-    const t = window.setTimeout(() => setHighlightedField(null), 1600);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setHighlightedField(null), 1600);
+    return () => window.clearTimeout(timer);
   }, [highlightedField]);
 
   useEffect(() => {
@@ -160,7 +173,7 @@ export default function App() {
         if (data.presets.length > 0) {
           setDraft((prev) => data.presets.find((p) => p.id === prev.id) ?? data.presets[0]);
         } else {
-          setDraft(createBlankPreset(defaultAppId));
+          setDraft(createBlankPreset(defaultAppId, loadSavedLanguage()));
         }
       }
 
@@ -169,7 +182,7 @@ export default function App() {
         setRpcStatus(rpc);
       }
     } catch {
-      showToast('error', 'تعذّر الاتصال بالخادم المحلي.');
+      showToast('error', TRANSLATIONS[loadSavedLanguage()].toasts.localServerError);
     } finally {
       setBootLoading(false);
     }
@@ -228,12 +241,12 @@ export default function App() {
         return;
       }
       if (!resp.ok || !data.ok) {
-        throw new Error(data.error || 'تعذّر تحميل التحديث.');
+        throw new Error(data.error || t.toasts.updateFailed);
       }
-      showToast('success', 'تم تحميل التحديث! سيتم إغلاق التطبيق وإعادة فتحه تلقائياً الآن...');
+      showToast('success', t.toasts.updateApplied);
     } catch (err) {
       setIsApplyingUpdate(false);
-      showToast('error', err instanceof Error ? err.message : 'تعذّر تحميل التحديث.');
+      showToast('error', err instanceof Error ? err.message : t.toasts.updateFailed);
     }
   };
 
@@ -251,7 +264,7 @@ export default function App() {
       const endpoint = shouldCreate ? '/api/presets' : `/api/presets/${encodeURIComponent(draft.id)}`;
       const method = shouldCreate ? 'POST' : 'PUT';
       const payload = forceNew
-        ? { ...draft, presetName: `${draft.presetName} (نسخة)` }
+        ? { ...draft, presetName: `${draft.presetName} ${t.quickStrip.copySuffix}` }
         : draft;
 
       const resp = await fetch(endpoint, {
@@ -273,9 +286,9 @@ export default function App() {
         await handleActivatePreset(saved, true);
       }
 
-      showToast('success', shouldCreate ? 'تم حفظ القالب الجديد.' : 'تم حفظ التعديلات.');
+      showToast('success', shouldCreate ? t.toasts.presetCreated : t.toasts.presetUpdated);
     } catch {
-      showToast('error', 'تعذّر حفظ القالب.');
+      showToast('error', t.toasts.presetSaveFailed);
     } finally {
       setIsSaving(false);
     }
@@ -284,7 +297,11 @@ export default function App() {
   const mergeSavedPreset = useCallback((savedPreset?: ActivityPreset | null) => {
     if (!savedPreset) return;
     setPresets((prev) => prev.map((p) => (p.id === savedPreset.id ? savedPreset : p)));
-    setDraft((prev) => (prev.id === savedPreset.id ? { ...prev, accumulatedSeconds: savedPreset.accumulatedSeconds } : prev));
+    setDraft((prev) =>
+      prev.id === savedPreset.id
+        ? { ...prev, accumulatedSeconds: savedPreset.accumulatedSeconds }
+        : prev,
+    );
   }, []);
 
   const handleActivatePreset = async (preset: ActivityPreset, silent = false) => {
@@ -351,14 +368,16 @@ export default function App() {
         showToast(
           status.ipcConnected ? 'success' : 'info',
           status.ipcConnected
-            ? `تم تحديث وتشغيل «${targetPreset.presetName}» على حسابك في ديسكورد.`
+            ? t.toasts.activatedLive(targetPreset.presetName)
             : !hasAnyClientId
-              ? 'أدخل معرّف التطبيق (Client ID) داخل القالب في «تخصيص النشاط» ثم اضغط تشغيل النشاط.'
-              : `تم تفعيل «${targetPreset.presetName}». افتح تطبيق Discord Desktop ليظهر مباشرة في حسابك.`,
+              ? lang === 'en'
+                ? 'Enter an Application ID (Client ID) in the editor first, then click Start Activity.'
+                : 'أدخل معرّف التطبيق (Client ID) داخل القالب في «تخصيص النشاط» ثم اضغط تشغيل النشاط.'
+              : t.toasts.activatedPreview(targetPreset.presetName),
         );
       }
     } catch {
-      showToast('error', 'تعذّر تشغيل النشاط.');
+      showToast('error', t.toasts.activateFailed);
     } finally {
       setIsActivating(false);
     }
@@ -390,15 +409,10 @@ export default function App() {
         const status = (await resp.json()) as RpcStatusResponse;
         mergeSavedPreset(status.savedPreset);
         setRpcStatus(status);
-        showToast(
-          'info',
-          status.savedPreset
-            ? 'تم إيقاف النشاط وحفظ إجمالي وقتك تلقائياً.'
-            : 'تم إيقاف النشاط.',
-        );
+        showToast('info', t.toasts.stopped);
       }
     } catch {
-      showToast('error', 'تعذّر إيقاف النشاط.');
+      showToast('error', t.toasts.stopFailed);
     }
   };
 
@@ -412,24 +426,24 @@ export default function App() {
         setPresets((prev) => {
           const next = prev.filter((p) => p.id !== presetId);
           if (draft.id === presetId) {
-            setDraft(next[0] ?? createBlankPreset(authStatus.defaultApplicationId));
+            setDraft(next[0] ?? createBlankPreset(authStatus.defaultApplicationId, lang));
           }
           return next;
         });
         if (rpcStatus.activePresetId === presetId) {
           setRpcStatus((prev) => ({ ...prev, activePresetId: null, activeStartedAt: null }));
         }
-        showToast('info', 'تم حذف القالب.');
+        showToast('info', t.toasts.deleted);
       }
     } catch {
-      showToast('error', 'تعذّر حذف القالب.');
+      showToast('error', t.toasts.deleteFailed);
     }
   };
 
   const handleExportPresets = (singlePreset?: ActivityPreset) => {
     const sourceList = singlePreset ? [singlePreset] : presets;
     if (sourceList.length === 0) {
-      showToast('info', 'لا توجد قوالب لتصديرها.');
+      showToast('info', t.toasts.noPresetsToExport);
       return;
     }
 
@@ -477,14 +491,14 @@ export default function App() {
     showToast(
       'success',
       singlePreset
-        ? `تم تحميل نسخة من قالب «${singlePreset.presetName}».`
-        : `تم تحميل نسخة احتياطية من ${exportedList.length} قوالب بنجاح.`,
+        ? t.toasts.exportedOne(singlePreset.presetName)
+        : t.toasts.exportedMany(exportedList.length),
     );
   };
 
   const handleImportPresets = async (file: File) => {
     if (file.size > 2 * 1024 * 1024) {
-      showToast('error', 'حجم الملف كبير جداً (الحد الأقصى 2 ميغابايت).');
+      showToast('error', t.toasts.importTooLarge);
       return;
     }
     try {
@@ -504,7 +518,7 @@ export default function App() {
       }
 
       if (rawItems.length === 0) {
-        showToast('error', 'الملف لا يحتوي على قوالب صالحة.');
+        showToast('error', t.toasts.importNoValid);
         return;
       }
 
@@ -521,22 +535,22 @@ export default function App() {
         error?: string;
       };
       if (!resp.ok || !Array.isArray(data.presets)) {
-        throw new Error(data.error || 'تعذّر استيراد الملف.');
+        throw new Error(data.error || t.toasts.importFailed);
       }
 
       setPresets(data.presets);
       if (data.presets.length > 0) {
         setDraft((prev) => data.presets!.find((p) => p.id === prev.id) ?? data.presets![0]);
       }
-      showToast('success', `تم استيراد ${data.importedCount ?? rawItems.length} قالب بنجاح.`);
+      showToast('success', t.toasts.importSuccess(data.importedCount ?? rawItems.length));
     } catch (err) {
       showToast(
         'error',
         err instanceof SyntaxError
-          ? 'صيغة الملف غير صالحة (يجب اختيار ملف نسخة احتياطية JSON).'
+          ? t.toasts.importInvalidJson
           : err instanceof Error
             ? err.message
-            : 'تعذّر استيراد القوالب.',
+            : t.toasts.importFailed,
       );
     }
   };
@@ -571,9 +585,9 @@ export default function App() {
       if (applicationId) {
         setDraft((prev) => ({ ...prev, applicationId }));
       }
-      showToast('success', `تم تفويض وربط حساب ${user.globalName} من تطبيق ديسكورد بنجاح.`);
+      showToast('success', TRANSLATIONS[lang].toasts.desktopAuthorized(user.globalName));
     },
-    [showToast],
+    [lang, showToast],
   );
 
   const handleLogout = async () => {
@@ -581,16 +595,16 @@ export default function App() {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
       setAuthStatus((prev) => ({ ...prev, connected: false, user: null }));
       setRpcStatus((prev) => ({ ...prev, ipcConnected: false, ipcUser: null }));
-      showToast('info', 'تم فصل حساب ديسكورد.');
+      showToast('info', t.toasts.loggedOut);
     } catch {
-      showToast('error', 'تعذّر تسجيل الخروج.');
+      showToast('error', t.toasts.logoutFailed);
     }
   };
 
   if (bootLoading) {
     return (
       <div className="min-h-screen bg-[#0E1014] flex items-center justify-center text-sm text-[#949BA4]">
-        جاري التحميل...
+        {t.loading}
       </div>
     );
   }
@@ -600,12 +614,12 @@ export default function App() {
     (!updateInfo?.assetId || dismissedUpdateId !== updateInfo.assetId);
 
   return (
-    <div className="min-h-screen bg-[#0E1014] text-[#F2F3F5] flex flex-col">
+    <div dir={lang === 'ar' ? 'rtl' : 'ltr'} className="min-h-screen bg-[#0E1014] text-[#F2F3F5] flex flex-col">
       {/* Top Auto-Update Notification Banner */}
       {showUpdateBanner && updateInfo && (
         <div
           role="region"
-          aria-label="إشعار تحديث جديد"
+          aria-label={t.updateBanner.availablePrefix}
           className="bg-[#1B2142] border-b border-[#5865F2]/40 sticky top-0 z-40"
         >
           <div className="max-w-[1200px] mx-auto px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -615,11 +629,10 @@ export default function App() {
               </span>
               <div className="leading-snug">
                 <span className="font-semibold text-white">
-                  يتوفر تحديث جديد للبرنامج{updateInfo.latestLabel ? ` (${updateInfo.latestLabel})` : ''}!
+                  {t.updateBanner.availablePrefix}
+                  {updateInfo.latestLabel ? ` (${updateInfo.latestLabel})` : ''}!
                 </span>
-                <span className="text-[#B5BAC1] mr-1.5">
-                  اضغط للتحديث الآن وسيُغلق التطبيق ويُعاد فتحه تلقائياً مع الحفاظ على قوالبك ووقتك.
-                </span>
+                <span className="text-[#B5BAC1] ms-1.5">{t.updateBanner.availableSuffix}</span>
               </div>
             </div>
 
@@ -633,12 +646,12 @@ export default function App() {
                 {isApplyingUpdate ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>جاري التحميل وإعادة التشغيل...</span>
+                    <span>{t.updateBanner.updating}</span>
                   </>
                 ) : (
                   <>
                     <Download className="w-3.5 h-3.5" />
-                    <span>تحديث للنسخة الجديدة</span>
+                    <span>{t.updateBanner.updateNow}</span>
                   </>
                 )}
               </button>
@@ -647,8 +660,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setDismissedUpdateId(updateInfo.assetId || 'dismissed')}
-                  title="تذكيري لاحقاً"
-                  aria-label="إغلاق الإشعار"
+                  title={t.updateBanner.remindLater}
+                  aria-label={t.updateBanner.closeAria}
                   className="p-1.5 text-[#949BA4] hover:text-white hover:bg-white/[0.08] rounded-lg cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -665,7 +678,7 @@ export default function App() {
           showUpdateBanner ? 'top-[49px]' : 'top-0'
         }`}
       >
-        <div className="max-w-[1200px] h-full mx-auto px-6 flex items-center justify-between gap-8">
+        <div className="max-w-[1200px] h-full mx-auto px-6 flex items-center justify-between gap-6">
           {/* Zone 1: Brand */}
           <div className="flex items-center gap-2.5 shrink-0">
             <img
@@ -690,7 +703,7 @@ export default function App() {
                   : 'text-[#949BA4] hover:text-white'
               }`}
             >
-              تخصيص النشاط
+              {t.nav.editor}
             </button>
             <button
               type="button"
@@ -701,7 +714,7 @@ export default function App() {
                   : 'text-[#949BA4] hover:text-white'
               }`}
             >
-              القوالب الجاهزة ({presets.length})
+              {t.nav.presets} ({presets.length})
             </button>
             <a
               href="https://presence-studio-gamma.vercel.app/"
@@ -709,13 +722,24 @@ export default function App() {
               rel="noopener noreferrer"
               className="py-1 text-[#949BA4] hover:text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              <span>الموقع الإلكتروني</span>
+              <span>{t.nav.website}</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           </nav>
 
-          {/* Zone 3: Single Discord Account Action */}
+          {/* Zone 3: Language Switcher + Discord Account Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
+              aria-label={t.nav.switchLangAria}
+              title={t.nav.switchLangAria}
+              className="px-2.5 py-1.5 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-xs font-medium text-[#DBDEE1] hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Languages className="w-3.5 h-3.5 text-[#8C96F8]" />
+              <span>{t.nav.switchLang}</span>
+            </button>
+
             {authStatus.user ? (
               <div className="flex items-center gap-2">
                 <button
@@ -742,8 +766,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  title="فصل الحساب"
-                  aria-label="فصل الحساب"
+                  title={t.nav.logout}
+                  aria-label={t.nav.logout}
                   className="p-2 text-[#949BA4] hover:text-white hover:bg-white/[0.06] rounded-lg cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
@@ -756,7 +780,7 @@ export default function App() {
                 className="px-4 py-2 text-xs font-semibold bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>ربط ديسكورد</span>
+                <span>{t.nav.connectDiscord}</span>
               </button>
             )}
           </div>
@@ -799,17 +823,17 @@ export default function App() {
                     }`}
                   >
                     <span>{p.presetName}</span>
-                    {live && <span className="text-[11px] text-[#23A55A]">· شغّال</span>}
+                    {live && <span className="text-[11px] text-[#23A55A]">· {t.quickStrip.live}</span>}
                   </button>
                 );
               })}
               <button
                 type="button"
-                onClick={() => setDraft(createBlankPreset(authStatus.defaultApplicationId))}
+                onClick={() => setDraft(createBlankPreset(authStatus.defaultApplicationId, lang))}
                 className="px-3 py-2 rounded-lg text-xs font-medium bg-[#15181F] hover:bg-[#1E222D] border border-dashed border-white/[0.15] text-[#949BA4] hover:text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>جديد</span>
+                <span>{t.quickStrip.newPreset}</span>
               </button>
             </div>
 
@@ -824,6 +848,7 @@ export default function App() {
                   activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
                   ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
                   appStartedAt={rpcStatus.appStartedAt ?? null}
+                  lang={lang}
                   onChange={setDraft}
                 />
               </div>
@@ -838,6 +863,7 @@ export default function App() {
                   ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
                   appStartedAt={rpcStatus.appStartedAt ?? null}
                   nowMs={nowMs}
+                  lang={lang}
                   onSelectField={setHighlightedField}
                   onChangePartyEmoji={(emoji) => setDraft((prev) => ({ ...prev, partyEmoji: emoji }))}
                 />
@@ -846,8 +872,10 @@ export default function App() {
                   <div className="bg-[#F0B232]/10 border border-[#F0B232]/30 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
                     <span className="text-[#FDE68A] leading-snug">
                       {rpcStatus.isLocalhostRuntime && !draft.applicationId.trim()
-                        ? 'أدخل معرّف التطبيق (Client ID) داخل هذا القالب وتأكد من فتح Discord Desktop ليظهر النشاط.'
-                        : 'ليظهر النشاط في حسابك بديسكورد، شغّله على جهازك عبر تطبيق .exe أو المشغّل السريع.'}
+                        ? lang === 'en'
+                          ? 'Enter an Application ID (Client ID) for this preset and make sure Discord Desktop is open.'
+                          : 'أدخل معرّف التطبيق (Client ID) داخل هذا القالب وتأكد من فتح Discord Desktop ليظهر النشاط.'
+                        : t.controls.cloudNotice}
                     </span>
                     {!rpcStatus.isLocalhostRuntime && (
                       <button
@@ -855,7 +883,7 @@ export default function App() {
                         onClick={() => setDesktopModalOpen(true)}
                         className="px-3 py-1.5 bg-[#F0B232] hover:bg-[#D99E26] text-[#111214] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        تشغيل محلياً
+                        {t.controls.runLocally}
                       </button>
                     )}
                   </div>
@@ -872,7 +900,9 @@ export default function App() {
                         className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${isActivating ? 'animate-spin' : ''}`} />
-                        <span>{isActivating ? 'جاري التحديث...' : 'تحديث النشاط'}</span>
+                        <span>
+                          {isActivating ? t.controls.updatingActivity : t.controls.updateActivity}
+                        </span>
                       </button>
 
                       <button
@@ -881,7 +911,7 @@ export default function App() {
                         className="py-2.5 px-4 rounded-xl bg-[#DA373C] hover:bg-[#C12D32] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Square className="w-3.5 h-3.5 fill-current" />
-                        <span>إيقاف النشاط</span>
+                        <span>{t.controls.stopActivity}</span>
                       </button>
                     </div>
 
@@ -892,7 +922,13 @@ export default function App() {
                       className="w-full py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      <span>{isSaving ? 'جاري الحفظ...' : isDraftExisting ? 'حفظ التعديلات في القالب' : 'حفظ كقالب'}</span>
+                      <span>
+                        {isSaving
+                          ? t.controls.saving
+                          : isDraftExisting
+                            ? t.controls.saveChangesInPreset
+                            : t.controls.saveAsPreset}
+                      </span>
                     </button>
                   </div>
                 ) : (
@@ -904,7 +940,9 @@ export default function App() {
                       className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>{isActivating ? 'جاري التفعيل...' : 'تشغيل النشاط'}</span>
+                      <span>
+                        {isActivating ? t.controls.startingActivity : t.controls.startActivity}
+                      </span>
                     </button>
 
                     <button
@@ -914,7 +952,13 @@ export default function App() {
                       className="py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      <span>{isSaving ? 'جاري الحفظ...' : isDraftExisting ? 'حفظ التعديلات' : 'حفظ كقالب'}</span>
+                      <span>
+                        {isSaving
+                          ? t.controls.saving
+                          : isDraftExisting
+                            ? t.controls.saveChanges
+                            : t.controls.saveAsPreset}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -927,7 +971,7 @@ export default function App() {
                     className="w-full py-2 px-3 rounded-xl bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-[#B5BAC1] hover:text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <CopyPlus className="w-3.5 h-3.5" />
-                    <span>حفظ كقالب جديد منفصل</span>
+                    <span>{t.controls.saveAsNewSeparate}</span>
                   </button>
                 )}
               </aside>
@@ -939,6 +983,7 @@ export default function App() {
             activePresetId={rpcStatus.activePresetId}
             activeStartedAt={rpcStatus.activeStartedAt}
             nowMs={nowMs}
+            lang={lang}
             onActivate={(preset) => handleActivatePreset(preset)}
             onStop={handleStopActivity}
             onEdit={(preset) => {
@@ -947,7 +992,7 @@ export default function App() {
             }}
             onDelete={handleDeletePreset}
             onCreateNew={() => {
-              setDraft(createBlankPreset(authStatus.defaultApplicationId));
+              setDraft(createBlankPreset(authStatus.defaultApplicationId, lang));
               setActiveTab('editor');
             }}
             onExportPresets={handleExportPresets}
@@ -965,6 +1010,7 @@ export default function App() {
         rpcStatus={rpcStatus}
         activePreset={draft}
         presets={presets}
+        lang={lang}
         onClose={() => setConnectModalOpen(false)}
         onConnected={loadWorkspaceData}
         onDesktopAuthorized={handleDesktopAuthorized}

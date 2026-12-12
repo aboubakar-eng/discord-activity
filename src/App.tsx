@@ -281,8 +281,10 @@ export default function App() {
     setIsActivating(true);
     try {
       let targetPreset = preset;
+      const existingSaved = presets.find((p) => p.id === preset.id);
+
       // Ensure cumulative presets are saved in the library so their elapsed time persists
-      if (preset.timestampMode === 'cumulative' && !presets.some((p) => p.id === preset.id)) {
+      if (preset.timestampMode === 'cumulative' && !existingSaved) {
         const createRes = await fetch('/api/presets', {
           method: 'POST',
           credentials: 'include',
@@ -294,6 +296,21 @@ export default function App() {
           targetPreset = created;
           setPresets((prev) => [created, ...prev]);
           setDraft(created);
+        }
+      } else if (
+        existingSaved &&
+        existingSaved.applicationId.trim() !== preset.applicationId.trim()
+      ) {
+        // Persist updated per-preset Client ID automatically so it is never lost
+        const updateRes = await fetch(`/api/presets/${encodeURIComponent(preset.id)}`, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...existingSaved, applicationId: preset.applicationId.trim() }),
+        });
+        if (updateRes.ok) {
+          const { preset: saved } = (await updateRes.json()) as { preset: ActivityPreset };
+          setPresets((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
         }
       }
 
@@ -307,12 +324,27 @@ export default function App() {
       const status = (await resp.json()) as RpcStatusResponse;
       mergeSavedPreset(status.savedPreset);
       setRpcStatus(status);
+
+      // Auto-sync Discord profile from IPC handshake so user doesn't need to open Connect modal
+      if (status.ipcUser) {
+        setAuthStatus((prev) => ({
+          ...prev,
+          connected: true,
+          user: status.ipcUser ?? prev.user,
+        }));
+      }
+
       if (!silent) {
+        const hasAnyClientId = Boolean(
+          targetPreset.applicationId.trim() || status.ipcClientId || authStatus.defaultApplicationId,
+        );
         showToast(
-          'success',
+          status.ipcConnected ? 'success' : 'info',
           status.ipcConnected
             ? `تم تحديث وتشغيل «${targetPreset.presetName}» على حسابك في ديسكورد.`
-            : `تم تفعيل «${targetPreset.presetName}». اربط تطبيق ديسكورد ليظهر مباشرة في حسابك.`,
+            : !hasAnyClientId
+              ? 'أدخل معرّف التطبيق (Client ID) داخل القالب في «تخصيص النشاط» ثم اضغط تشغيل النشاط.'
+              : `تم تفعيل «${targetPreset.presetName}». افتح تطبيق Discord Desktop ليظهر مباشرة في حسابك.`,
         );
       }
     } catch {
@@ -793,15 +825,19 @@ export default function App() {
                 {isDraftActive && !rpcStatus.ipcConnected && (
                   <div className="bg-[#F0B232]/10 border border-[#F0B232]/30 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
                     <span className="text-[#FDE68A] leading-snug">
-                      ليظهر النشاط في حسابك بديسكورد، شغّله على جهازك عبر تطبيق .exe أو المشغّل السريع.
+                      {rpcStatus.isLocalhostRuntime && !draft.applicationId.trim()
+                        ? 'أدخل معرّف التطبيق (Client ID) داخل هذا القالب وتأكد من فتح Discord Desktop ليظهر النشاط.'
+                        : 'ليظهر النشاط في حسابك بديسكورد، شغّله على جهازك عبر تطبيق .exe أو المشغّل السريع.'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setDesktopModalOpen(true)}
-                      className="px-3 py-1.5 bg-[#F0B232] hover:bg-[#D99E26] text-[#111214] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      تشغيل محلياً
-                    </button>
+                    {!rpcStatus.isLocalhostRuntime && (
+                      <button
+                        type="button"
+                        onClick={() => setDesktopModalOpen(true)}
+                        className="px-3 py-1.5 bg-[#F0B232] hover:bg-[#D99E26] text-[#111214] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        تشغيل محلياً
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -908,6 +944,7 @@ export default function App() {
         redirectUri={authStatus.redirectUri}
         rpcStatus={rpcStatus}
         activePreset={draft}
+        presets={presets}
         onClose={() => setConnectModalOpen(false)}
         onConnected={loadWorkspaceData}
         onDesktopAuthorized={handleDesktopAuthorized}

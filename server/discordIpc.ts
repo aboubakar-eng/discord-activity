@@ -463,7 +463,11 @@ class LocalDiscordIpcBridge {
       }, 30_000);
     }
 
-    const appId = preset.applicationId.trim() || process.env['DISCORD_CLIENT_ID'] || '';
+    const appId =
+      preset.applicationId.trim() ||
+      this.currentClientId ||
+      process.env['DISCORD_CLIENT_ID'] ||
+      '';
     if (/^\d{17,20}$/.test(appId)) {
       if (!this.connected || this.currentClientId !== appId) {
         await this.connect(appId);

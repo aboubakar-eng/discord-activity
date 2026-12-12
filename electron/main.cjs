@@ -874,7 +874,12 @@ function startEmbeddedServer(distDir) {
 
       if (pathname === '/api/rpc/connect' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const st = await ipcBridge.connect(body.applicationId);
+        let requestedId = String((body && body.applicationId) || '').trim();
+        if (!/^\d{17,20}$/.test(requestedId)) {
+          const saved = loadPresets().find((p) => /^\d{17,20}$/.test(String(p.applicationId || '').trim()));
+          if (saved) requestedId = String(saved.applicationId).trim();
+        }
+        const st = await ipcBridge.connect(requestedId);
         if (st.ipcConnected && st.ipcClientId) {
           ipcBridge.defaultClientId = st.ipcClientId;
         }

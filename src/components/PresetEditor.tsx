@@ -266,7 +266,7 @@ export function PresetEditor({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="field-appId" className="text-xs font-medium text-[#B5BAC1]">
-                معرّف التطبيق (ID)
+                معرّف التطبيق لهذا القالب (Client ID)
               </label>
               <a
                 href={
@@ -294,7 +294,7 @@ export function PresetEditor({
                   setAppLookupMsg(null);
                   update('applicationId', e.target.value.replace(/[^\d]/g, ''));
                 }}
-                placeholder={defaultApplicationId || 'تلقائي (معرّف الربط)'}
+                placeholder={defaultApplicationId || 'أدخل Client ID الخاص بهذا القالب'}
                 className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
               />
               <button

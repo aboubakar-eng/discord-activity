@@ -9,8 +9,9 @@ echo ========================================================
 echo.
 
 REM --------------------------------------------------------
-REM 1. Load or detect GitHub repository URL
+REM 1. Load GitHub repository URL (defaults to aboubakar-eng/discord-activity)
 REM --------------------------------------------------------
+set "DEFAULT_REPO_URL=https://github.com/aboubakar-eng/discord-activity"
 set "REPO_URL="
 if exist "github-repo.txt" (
   set /p REPO_URL=<"github-repo.txt"
@@ -24,30 +25,16 @@ if not defined REPO_URL if exist ".git" (
 )
 
 if not defined REPO_URL (
-  echo Paste your GitHub repository URL once and it will be saved.
-  echo Example: https://github.com/username/presence-studio
-  echo.
-  set /p "REPO_URL=GitHub Repo URL: "
-)
-
-if not defined REPO_URL (
-  echo [ERROR] No GitHub repository URL was provided.
-  pause
-  exit /b 1
+  set "REPO_URL=%DEFAULT_REPO_URL%"
 )
 
 REM Normalize and validate URL safely via PowerShell
 for /f "delims=" %%u in ('powershell -NoProfile -Command "$u = $env:REPO_URL.Trim(); $u = $u -replace '\.git$',''; $u = $u.TrimEnd('/'); if ($u -match '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { Write-Output $u }"') do set "CLEAN_URL=%%u"
 
 if not defined CLEAN_URL (
-  echo [ERROR] Invalid GitHub URL: "%REPO_URL%"
-  echo Expected format: https://github.com/OWNER/REPO
-  echo Delete "github-repo.txt" if you want to enter a different URL.
-  pause
-  exit /b 1
+  set "CLEAN_URL=%DEFAULT_REPO_URL%"
 )
 
-> "github-repo.txt" echo %CLEAN_URL%
 echo Repository: %CLEAN_URL%
 echo.
 

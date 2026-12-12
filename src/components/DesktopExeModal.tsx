@@ -204,11 +204,15 @@ export function DesktopExeModal({
                 في مجلد <code dir="ltr" className="font-mono text-white">release</code>.
               </p>
               <p>
-                3. للتحديث لاحقاً من GitHub بضغطة واحدة، شغّل{' '}
+                3. للتحديث لاحقاً بضغطة واحدة من{' '}
+                <code dir="ltr" className="font-mono text-[#8C96F8]">
+                  aboubakar-eng/discord-activity
+                </code>
+                ، شغّل{' '}
                 <code dir="ltr" className="font-mono text-white bg-[#1C202A] px-1.5 py-0.5 rounded">
                   update.bat
                 </code>{' '}
-                (يسحب آخر تحديث دون المساس بقوالبك أو وقتك المحفوظ).
+                (يسحب آخر تحديث تلقائياً دون المساس بقوالبك أو وقتك المحفوظ).
               </p>
             </div>
 

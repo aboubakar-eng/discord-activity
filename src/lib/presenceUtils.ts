@@ -3,7 +3,7 @@ import type { Language } from './i18n';
 
 export const DEFAULT_PROMO_BUTTON: ActivityButton = {
   label: 'Click to have your own activity',
-  url: 'https://presence-studio-gamma.vercel.app/',
+  url: 'https://www.aurarpc.com/',
 };
 
 export function getEffectiveActivityButtons(userButtons: ActivityButton[]): ActivityButton[] {

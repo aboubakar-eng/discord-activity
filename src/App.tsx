@@ -834,7 +834,7 @@ export default function App() {
               {t.nav.presets} ({presets.length})
             </button>
             <a
-              href="https://presence-studio-gamma.vercel.app/"
+              href="https://www.aurarpc.com/"
               target="_blank"
               rel="noopener noreferrer"
               className="py-1 text-[#949BA4] hover:text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"

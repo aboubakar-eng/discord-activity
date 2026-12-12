@@ -191,7 +191,7 @@ function buildDiscordActivityPayload(
   // Buttons (max 2 total: up to 1 user button + 1 fixed brand button)
   const DEFAULT_PROMO_BUTTON = {
     label: 'Click to have your own activity',
-    url: 'https://presence-studio-gamma.vercel.app/',
+    url: 'https://www.aurarpc.com/',
   };
   const customButtons = preset.buttons
     .filter(

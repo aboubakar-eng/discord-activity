@@ -172,8 +172,19 @@ export function PresetsLibrary({
             return (
               <article
                 key={preset.id}
-                className={`bg-[#15181F] border rounded-2xl p-4 flex flex-col justify-between gap-4 transition-colors ${
-                  isLive ? 'border-[#23A55A]/60' : 'border-white/[0.08] hover:border-white/[0.16]'
+                role="button"
+                tabIndex={0}
+                onClick={() => onEdit(preset)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onEdit(preset);
+                  }
+                }}
+                className={`bg-[#15181F] hover:bg-[#191D26] border rounded-2xl p-4 flex flex-col justify-between gap-4 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#5865F2] ${
+                  isLive
+                    ? 'border-[#23A55A]/60 hover:border-[#23A55A]'
+                    : 'border-white/[0.08] hover:border-[#5865F2]/50'
                 }`}
               >
                 <div className="flex items-start gap-3.5">
@@ -219,7 +230,10 @@ export function PresetsLibrary({
                     {isLive ? (
                       <button
                         type="button"
-                        onClick={onStop}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onStop();
+                        }}
                         className="px-3.5 py-1.5 text-xs font-semibold bg-[#DA373C] hover:bg-[#C12D32] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Square className="w-3 h-3 fill-current" />
@@ -228,7 +242,10 @@ export function PresetsLibrary({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => onActivate(preset)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onActivate(preset);
+                        }}
                         className="px-3.5 py-1.5 text-xs font-semibold bg-[#5865F2] hover:bg-[#4752C4] text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Play className="w-3 h-3 fill-current" />
@@ -238,7 +255,10 @@ export function PresetsLibrary({
 
                     <button
                       type="button"
-                      onClick={() => onEdit(preset)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEdit(preset);
+                      }}
                       className="px-3 py-1.5 text-xs font-medium bg-[#1E222D] hover:bg-[#282D3B] text-[#DBDEE1] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5 text-[#949BA4]" />
@@ -249,7 +269,10 @@ export function PresetsLibrary({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => onExportPresets(preset)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onExportPresets(preset);
+                      }}
                       title={t.downloadOneTitle}
                       aria-label={t.downloadOneAria}
                       className="p-2 text-[#949BA4] hover:text-white hover:bg-white/[0.05] rounded-lg cursor-pointer"
@@ -260,7 +283,8 @@ export function PresetsLibrary({
                     {confirmDeleteId === preset.id ? (
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           onDelete(preset.id);
                           setConfirmDeleteId(null);
                         }}
@@ -271,7 +295,10 @@ export function PresetsLibrary({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(preset.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(preset.id);
+                        }}
                         aria-label={t.deleteAria}
                         className="p-2 text-[#949BA4] hover:text-[#F23F43] hover:bg-white/[0.05] rounded-lg cursor-pointer"
                       >

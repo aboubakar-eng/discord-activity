@@ -46,6 +46,211 @@
   background: #353b48;
 }
 
+/* Gaming Lightning Strike + Reverse-Dissolve Card Materialize Animations */
+@keyframes lightningRevealNext {
+  0% {
+    opacity: 0.25;
+    clip-path: polygon(0% 0%, 5% 0%, 0% 25%, 6% 50%, 0% 75%, 5% 100%, 0% 100%);
+    transform: translateX(18px) scale(0.975);
+    filter: brightness(1.75) drop-shadow(0 0 20px rgba(236, 72, 153, 0.85));
+  }
+  28% {
+    opacity: 0.92;
+    clip-path: polygon(0% 0%, 52% 0%, 42% 25%, 58% 50%, 44% 75%, 54% 100%, 0% 100%);
+    transform: translateX(-2px) scale(1.01);
+    filter: brightness(1.38) drop-shadow(0 0 18px rgba(168, 85, 247, 0.72));
+  }
+  62% {
+    opacity: 1;
+    clip-path: polygon(0% 0%, 100% 0%, 94% 25%, 100% 50%, 95% 75%, 100% 100%, 0% 100%);
+    transform: translateX(1px) scale(1);
+    filter: brightness(1.12) drop-shadow(0 0 12px rgba(88, 101, 242, 0.45));
+  }
+  100% {
+    opacity: 1;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 25%, 100% 50%, 100% 75%, 100% 100%, 0% 100%);
+    transform: translateX(0) scale(1);
+    filter: brightness(1) drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+  }
+}
+
+@keyframes lightningRevealPrev {
+  0% {
+    opacity: 0.25;
+    clip-path: polygon(95% 0%, 100% 0%, 100% 100%, 95% 100%, 100% 75%, 94% 50%, 100% 25%);
+    transform: translateX(-18px) scale(0.975);
+    filter: brightness(1.75) drop-shadow(0 0 20px rgba(236, 72, 153, 0.85));
+  }
+  28% {
+    opacity: 0.92;
+    clip-path: polygon(48% 0%, 100% 0%, 100% 100%, 46% 100%, 56% 75%, 42% 50%, 58% 25%);
+    transform: translateX(2px) scale(1.01);
+    filter: brightness(1.38) drop-shadow(0 0 18px rgba(168, 85, 247, 0.72));
+  }
+  62% {
+    opacity: 1;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%, 5% 75%, 0% 50%, 6% 25%);
+    transform: translateX(-1px) scale(1);
+    filter: brightness(1.12) drop-shadow(0 0 12px rgba(88, 101, 242, 0.45));
+  }
+  100% {
+    opacity: 1;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 75%, 0% 50%, 0% 25%);
+    transform: translateX(0) scale(1);
+    filter: brightness(1) drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+  }
+}
+
+@keyframes lightningBoltFlash {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  24% {
+    opacity: 0.35;
+  }
+  38% {
+    opacity: 0.95;
+  }
+  60% {
+    opacity: 0.2;
+  }
+  75% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes lightningStrokeShoot {
+  0% {
+    stroke-dashoffset: 520;
+  }
+  45% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes lightningSeamSweepNext {
+  0% {
+    opacity: 0.95;
+    transform: translateX(-100%) skewX(-12deg);
+  }
+  70% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(220%) skewX(-12deg);
+  }
+}
+
+@keyframes lightningSeamSweepPrev {
+  0% {
+    opacity: 0.95;
+    transform: translateX(220%) skewX(12deg);
+  }
+  70% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-100%) skewX(12deg);
+  }
+}
+
+@keyframes electricBorderPulse {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.99);
+  }
+  35% {
+    opacity: 0.85;
+    transform: scale(1.006);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes gamingArrowSpark {
+  0% {
+    box-shadow: 0 0 0 0 rgba(236, 72, 153, 0.9), 0 0 28px rgba(168, 85, 247, 0.95);
+    transform: scale(0.91);
+  }
+  28% {
+    box-shadow: 0 0 0 8px rgba(236, 72, 153, 0.25), 0 0 34px rgba(236, 72, 153, 0.65);
+    transform: scale(1.06);
+  }
+  65% {
+    box-shadow: 0 0 18px rgba(168, 85, 247, 0.35);
+    transform: scale(1);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(168, 85, 247, 0);
+    transform: scale(1);
+  }
+}
+
+@keyframes arrowGradientFade {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  45% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-lightning-next {
+  animation: lightningRevealNext 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-lightning-prev {
+  animation: lightningRevealPrev 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-bolt-flash {
+  animation: lightningBoltFlash 480ms ease-out both;
+}
+
+.animate-bolt-shoot {
+  stroke-dasharray: 520;
+  animation: lightningStrokeShoot 340ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.animate-seam-next {
+  animation: lightningSeamSweepNext 430ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-seam-prev {
+  animation: lightningSeamSweepPrev 430ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-electric-border {
+  animation: electricBorderPulse 460ms ease-out both;
+}
+
+.animate-arrow-spark {
+  animation: gamingArrowSpark 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-arrow-gradient-fade {
+  animation: arrowGradientFade 520ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

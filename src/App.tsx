@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   CopyPlus,
   Download,
   ExternalLink,
@@ -7,12 +9,15 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
   Save,
+  Settings,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
 import type { ActivityPreset, DiscordUserProfile, RpcStatusResponse } from './types/presence';
 import { toDatetimeLocalValue } from './lib/presenceUtils';
@@ -20,8 +25,10 @@ import { loadSavedLanguage, saveLanguage, TRANSLATIONS, type Language } from './
 import { DiscordConnectModal } from './components/DiscordConnectModal';
 import { DesktopExeModal } from './components/DesktopExeModal';
 import { DiscordPreviewCard, type EditableCardField } from './components/DiscordPreviewCard';
-import { PresetEditor } from './components/PresetEditor';
+import { FieldEditModal } from './components/FieldEditModal';
+import { LightningStrikeOverlay } from './components/LightningStrikeOverlay';
 import { PresetsLibrary } from './components/PresetsLibrary';
+import { SettingsModal } from './components/SettingsModal';
 
 type ViewTab = 'editor' | 'presets';
 
@@ -70,7 +77,7 @@ function createBlankPreset(defaultAppId: string, lang: Language): ActivityPreset
     customHeader: '',
     details: isEn ? 'Competitive queue with friends' : 'رانك تنافسي مع الشباب',
     detailsUrl: '',
-    state: isEn ? 'In Lobby' : 'في اللوبي',
+    state: isEn ? 'In Lobby — Ascent' : 'في اللوبي — خريطة Ascent',
     stateUrl: '',
     timestampMode: 'cumulative',
     accumulatedSeconds: 0,
@@ -81,13 +88,18 @@ function createBlankPreset(defaultAppId: string, lang: Language): ActivityPreset
     largeText: '',
     largeUrl: '',
     smallImage: '',
-    smallText: '',
+    smallText: isEn ? 'Online' : 'نشط',
     smallUrl: '',
-    partyEnabled: false,
+    partyEnabled: true,
     partyEmoji: '',
-    partySize: 1,
+    partySize: 3,
     partyMax: 5,
-    buttons: [],
+    buttons: [
+      {
+        label: isEn ? 'Join Server' : 'دخول السيرفر',
+        url: 'https://discord.com',
+      },
+    ],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -112,7 +124,26 @@ export default function App() {
 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [desktopModalOpen, setDesktopModalOpen] = useState(false);
-  const [highlightedField, setHighlightedField] = useState<EditableCardField | null>(null);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [animationsEnabled, setAnimationsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('presence-studio-fx-enabled');
+      return saved === null ? true : saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [editingField, setEditingField] = useState<EditableCardField | null>(null);
+  const [cardAnim, setCardAnim] = useState<{
+    seq: number;
+    dir: 'next' | 'prev' | null;
+    active: boolean;
+  }>({
+    seq: 0,
+    dir: null,
+    active: false,
+  });
+  const strikeTimerRef = useRef<number | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isActivating, setIsActivating] = useState(false);
   const [toast, setToast] = useState<{ kind: 'success' | 'info' | 'error'; text: string } | null>(
@@ -131,6 +162,27 @@ export default function App() {
     saveLanguage(lang);
   }, [lang]);
 
+  // Persist animations setting
+  const handleToggleAnimations = useCallback((enabled: boolean) => {
+    setAnimationsEnabled(enabled);
+    if (!enabled) {
+      setCardAnim((prev) => ({ ...prev, active: false, dir: null }));
+    }
+    try {
+      window.localStorage.setItem('presence-studio-fx-enabled', String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (strikeTimerRef.current !== null) {
+        window.clearTimeout(strikeTimerRef.current);
+      }
+    };
+  }, []);
+
   const showToast = useCallback((kind: 'success' | 'info' | 'error', text: string) => {
     setToast({ kind, text });
   }, []);
@@ -140,12 +192,6 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
-
-  useEffect(() => {
-    if (!highlightedField) return;
-    const timer = window.setTimeout(() => setHighlightedField(null), 1600);
-    return () => window.clearTimeout(timer);
-  }, [highlightedField]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -255,7 +301,78 @@ export default function App() {
     [presets, draft.id],
   );
 
+  const currentPresetIndex = useMemo(
+    () => presets.findIndex((p) => p.id === draft.id),
+    [presets, draft.id],
+  );
+
   const isDraftActive = rpcStatus.activePresetId === draft.id;
+
+  const triggerCardLightning = useCallback(
+    (dir: 'next' | 'prev') => {
+      if (!animationsEnabled) {
+        setCardAnim({ seq: 0, dir: null, active: false });
+        return;
+      }
+      if (strikeTimerRef.current !== null) {
+        window.clearTimeout(strikeTimerRef.current);
+      }
+      setCardAnim((prev) => ({ seq: prev.seq + 1, dir, active: true }));
+      strikeTimerRef.current = window.setTimeout(() => {
+        setCardAnim((prev) => ({ ...prev, active: false }));
+      }, 520);
+    },
+    [animationsEnabled],
+  );
+
+  const handleSwitchPreset = useCallback(
+    (step: 1 | -1) => {
+      if (presets.length === 0) return;
+      const nextIndex =
+        currentPresetIndex === -1
+          ? step === 1
+            ? 0
+            : presets.length - 1
+          : (currentPresetIndex + step + presets.length) % presets.length;
+      setDraft(presets[nextIndex]);
+      triggerCardLightning(step === 1 ? 'next' : 'prev');
+    },
+    [presets, currentPresetIndex, triggerCardLightning],
+  );
+
+  useEffect(() => {
+    if (
+      activeTab !== 'editor' ||
+      editingField !== null ||
+      connectModalOpen ||
+      desktopModalOpen ||
+      settingsModalOpen ||
+      presets.length <= 1
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSwitchPreset(1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSwitchPreset(-1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeTab,
+    editingField,
+    connectModalOpen,
+    desktopModalOpen,
+    settingsModalOpen,
+    presets.length,
+    handleSwitchPreset,
+  ]);
 
   const handleSavePreset = async (forceNew = false) => {
     setIsSaving(true);
@@ -371,8 +488,8 @@ export default function App() {
             ? t.toasts.activatedLive(targetPreset.presetName)
             : !hasAnyClientId
               ? lang === 'en'
-                ? 'Enter an Application ID (Client ID) in the editor first, then click Start Activity.'
-                : 'أدخل معرّف التطبيق (Client ID) داخل القالب في «تخصيص النشاط» ثم اضغط تشغيل النشاط.'
+                ? 'Click "Client ID" on the card to enter your Bot Application ID, then press Start Activity.'
+                : 'اضغط على زر «معرّف البوت» أعلى البطاقة لإدخال Client ID ثم اضغط تشغيل النشاط.'
               : t.toasts.activatedPreview(targetPreset.presetName),
         );
       }
@@ -727,8 +844,18 @@ export default function App() {
             </a>
           </nav>
 
-          {/* Zone 3: Language Switcher + Discord Account Action */}
+          {/* Zone 3: Settings + Language Switcher + Discord Account Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsModalOpen(true)}
+              aria-label={t.nav.settingsAria}
+              title={t.nav.settingsAria}
+              className="p-2 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-[#B5BAC1] hover:text-white transition-colors cursor-pointer shrink-0"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
@@ -792,7 +919,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className={`px-4 py-2.5 rounded-xl text-xs font-medium border ${
+            className={`max-w-[520px] mx-auto px-4 py-2.5 rounded-xl text-xs font-medium border ${
               toast.kind === 'success'
                 ? 'bg-[#23A55A]/12 border-[#23A55A]/30 text-[#86EFAC]'
                 : toast.kind === 'error'
@@ -805,176 +932,243 @@ export default function App() {
         )}
 
         {activeTab === 'editor' ? (
-          <div className="space-y-6">
-            {/* Quick Presets Switcher Strip */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {presets.map((p) => {
-                const selected = draft.id === p.id;
-                const live = rpcStatus.activePresetId === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setDraft(p)}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 border ${
-                      selected
-                        ? 'bg-[#1D2230] border-[#5865F2] text-white'
-                        : 'bg-[#15181F] border-white/[0.08] text-[#B5BAC1] hover:text-white'
-                    }`}
-                  >
-                    <span>{p.presetName}</span>
-                    {live && <span className="text-[11px] text-[#23A55A]">· {t.quickStrip.live}</span>}
-                  </button>
-                );
-              })}
+          <div className="max-w-[680px] mx-auto w-full py-2">
+            {/* Flanking Gaming-Style Lightning Arrows + Centered Interactive Discord Card */}
+            <div dir="ltr" className="flex items-center justify-center gap-3 sm:gap-6">
+              {/* Physical Left Switch Arrow (Neutral at rest, ignites pink/violet on click & fades out) */}
               <button
                 type="button"
-                onClick={() => setDraft(createBlankPreset(authStatus.defaultApplicationId, lang))}
-                className="px-3 py-2 rounded-lg text-xs font-medium bg-[#15181F] hover:bg-[#1E222D] border border-dashed border-white/[0.15] text-[#949BA4] hover:text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => handleSwitchPreset(-1)}
+                disabled={presets.length <= 1}
+                aria-label={t.preview.prevPreset}
+                title={t.preview.prevPreset}
+                className={`group relative w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-[#15181F] hover:bg-[#1D2230] border border-white/[0.1] hover:border-white/[0.2] active:scale-95 disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-[#B5BAC1] hover:text-white transition-colors shrink-0 cursor-pointer ${
+                  animationsEnabled && cardAnim.active && cardAnim.dir === 'prev'
+                    ? 'animate-arrow-spark'
+                    : ''
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t.quickStrip.newPreset}</span>
-              </button>
-            </div>
-
-            {/* 2-Column Clean Workspace: Editor + Interactive Live Card */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-              <div className="lg:col-span-7">
-                <PresetEditor
-                  draft={draft}
-                  highlightedField={highlightedField}
-                  defaultApplicationId={authStatus.defaultApplicationId}
-                  nowMs={nowMs}
-                  activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
-                  ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
-                  appStartedAt={rpcStatus.appStartedAt ?? null}
-                  lang={lang}
-                  onChange={setDraft}
-                />
-              </div>
-
-              <aside className="lg:col-span-5 lg:sticky lg:top-24 space-y-4">
-                <DiscordPreviewCard
-                  preset={draft}
-                  user={authStatus.user}
-                  isLiveActive={isDraftActive}
-                  ipcConnected={rpcStatus.ipcConnected}
-                  activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
-                  ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
-                  appStartedAt={rpcStatus.appStartedAt ?? null}
-                  nowMs={nowMs}
-                  lang={lang}
-                  onSelectField={setHighlightedField}
-                  onChangePartyEmoji={(emoji) => setDraft((prev) => ({ ...prev, partyEmoji: emoji }))}
-                />
-
-                {isDraftActive && !rpcStatus.ipcConnected && (
-                  <div className="bg-[#F0B232]/10 border border-[#F0B232]/30 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
-                    <span className="text-[#FDE68A] leading-snug">
-                      {rpcStatus.isLocalhostRuntime && !draft.applicationId.trim()
-                        ? lang === 'en'
-                          ? 'Enter an Application ID (Client ID) for this preset and make sure Discord Desktop is open.'
-                          : 'أدخل معرّف التطبيق (Client ID) داخل هذا القالب وتأكد من فتح Discord Desktop ليظهر النشاط.'
-                        : t.controls.cloudNotice}
+                {animationsEnabled && cardAnim.active && cardAnim.dir === 'prev' && (
+                  <span
+                    key={`left-fx-${cardAnim.seq}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-[1.5px] rounded-2xl p-[1.5px] bg-gradient-to-br from-[#EC4899] via-[#A855F7] to-[#5865F2] animate-arrow-gradient-fade"
+                  >
+                    <span className="relative flex w-full h-full rounded-[14.5px] bg-[#1B152C] items-center justify-center text-[#F9A8D4]">
+                      <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6 -translate-x-0.5" />
+                      <Zap className="w-2.5 h-2.5 text-[#EC4899] absolute top-1.5 right-1.5" />
                     </span>
-                    {!rpcStatus.isLocalhostRuntime && (
-                      <button
-                        type="button"
-                        onClick={() => setDesktopModalOpen(true)}
-                        className="px-3 py-1.5 bg-[#F0B232] hover:bg-[#D99E26] text-[#111214] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {t.controls.runLocally}
-                      </button>
-                    )}
-                  </div>
+                  </span>
                 )}
+                <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6 group-hover:-translate-x-0.5 transition-transform duration-150" />
+              </button>
 
-                {/* Primary Controls directly under preview */}
-                {isDraftActive ? (
-                  <div className="space-y-2.5">
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={handleLiveUpdatePresence}
-                        disabled={isActivating}
-                        className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isActivating ? 'animate-spin' : ''}`} />
-                        <span>
-                          {isActivating ? t.controls.updatingActivity : t.controls.updateActivity}
-                        </span>
-                      </button>
+              {/* Focused Centered Card Column */}
+              <div
+                dir={lang === 'ar' ? 'rtl' : 'ltr'}
+                className="flex-1 max-w-[490px] min-w-0 space-y-4"
+              >
+                {/* Compact Preset Title Bar (Rename + Index + New Preset) */}
+                <div className="flex items-center justify-between gap-3 px-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingField('presetName')}
+                    title={t.preview.editPresetNameTitle}
+                    className="inline-flex items-center gap-2 text-sm font-semibold text-[#F2F3F5] hover:text-white group cursor-pointer min-w-0"
+                  >
+                    <span className="truncate">{draft.presetName || t.quickStrip.newPresetName}</span>
+                    <Pencil className="w-3.5 h-3.5 text-[#949BA4] group-hover:text-[#8C96F8] transition-colors shrink-0" />
+                  </button>
 
-                      <button
-                        type="button"
-                        onClick={handleStopActivity}
-                        className="py-2.5 px-4 rounded-xl bg-[#DA373C] hover:bg-[#C12D32] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <Square className="w-3.5 h-3.5 fill-current" />
-                        <span>{t.controls.stopActivity}</span>
-                      </button>
-                    </div>
-
+                  <div className="flex items-center gap-3 shrink-0">
+                    {currentPresetIndex >= 0 && presets.length > 0 && (
+                      <span className="text-xs font-mono tabular-nums text-[#949BA4]">
+                        {currentPresetIndex + 1} / {presets.length}
+                      </span>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleSavePreset(false)}
-                      disabled={isSaving}
-                      className="w-full py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      onClick={() => {
+                        setDraft(createBlankPreset(authStatus.defaultApplicationId, lang));
+                        triggerCardLightning('next');
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-[#B5BAC1] hover:text-white inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
                     >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>
-                        {isSaving
-                          ? t.controls.saving
-                          : isDraftExisting
-                            ? t.controls.saveChangesInPreset
-                            : t.controls.saveAsPreset}
-                      </span>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{t.quickStrip.newPreset}</span>
                     </button>
                   </div>
-                ) : (
+                </div>
+
+                {/* Animated Interactive Discord Profile Card with Pink/Violet Lightning Strike */}
+                <div className="relative">
+                  {animationsEnabled && cardAnim.active && cardAnim.dir && (
+                    <LightningStrikeOverlay key={`bolt-${cardAnim.seq}`} direction={cardAnim.dir} />
+                  )}
+                  <div
+                    key={animationsEnabled ? cardAnim.seq : 'static-card'}
+                    className={
+                      animationsEnabled && cardAnim.dir === 'next'
+                        ? 'animate-lightning-next'
+                        : animationsEnabled && cardAnim.dir === 'prev'
+                          ? 'animate-lightning-prev'
+                          : ''
+                    }
+                  >
+                    <DiscordPreviewCard
+                      preset={draft}
+                      user={authStatus.user}
+                      defaultApplicationId={authStatus.defaultApplicationId}
+                      isLiveActive={isDraftActive}
+                      ipcConnected={rpcStatus.ipcConnected}
+                      activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
+                      ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
+                      appStartedAt={rpcStatus.appStartedAt ?? null}
+                      nowMs={nowMs}
+                      lang={lang}
+                      onSelectField={setEditingField}
+                      onChangePartyEmoji={(emoji) =>
+                        setDraft((prev) => ({ ...prev, partyEmoji: emoji }))
+                      }
+                    />
+                  </div>
+                </div>
+
+              {isDraftActive && !rpcStatus.ipcConnected && (
+                <div className="bg-[#F0B232]/10 border border-[#F0B232]/30 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
+                  <span className="text-[#FDE68A] leading-snug">
+                    {rpcStatus.isLocalhostRuntime && !draft.applicationId.trim()
+                      ? lang === 'en'
+                        ? 'Click "Client ID" on the card to enter your Bot Application ID and make sure Discord Desktop is open.'
+                        : 'اضغط على «معرّف البوت» أعلى البطاقة لإدخال Client ID وتأكد من فتح Discord Desktop ليظهر النشاط.'
+                      : t.controls.cloudNotice}
+                  </span>
+                  {!rpcStatus.isLocalhostRuntime && (
+                    <button
+                      type="button"
+                      onClick={() => setDesktopModalOpen(true)}
+                      className="px-3 py-1.5 bg-[#F0B232] hover:bg-[#D99E26] text-[#111214] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {t.controls.runLocally}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Primary Controls directly under card */}
+              {isDraftActive ? (
+                <div className="space-y-2.5">
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => handleActivatePreset(draft)}
+                      onClick={handleLiveUpdatePresence}
                       disabled={isActivating}
                       className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <RefreshCw className={`w-3.5 h-3.5 ${isActivating ? 'animate-spin' : ''}`} />
                       <span>
-                        {isActivating ? t.controls.startingActivity : t.controls.startActivity}
+                        {isActivating ? t.controls.updatingActivity : t.controls.updateActivity}
                       </span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => handleSavePreset(false)}
-                      disabled={isSaving}
-                      className="py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      onClick={handleStopActivity}
+                      className="py-2.5 px-4 rounded-xl bg-[#DA373C] hover:bg-[#C12D32] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>
-                        {isSaving
-                          ? t.controls.saving
-                          : isDraftExisting
-                            ? t.controls.saveChanges
-                            : t.controls.saveAsPreset}
-                      </span>
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>{t.controls.stopActivity}</span>
                     </button>
                   </div>
-                )}
 
-                {isDraftExisting && (
                   <button
                     type="button"
-                    onClick={() => handleSavePreset(true)}
+                    onClick={() => handleSavePreset(false)}
                     disabled={isSaving}
-                    className="w-full py-2 px-3 rounded-xl bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-[#B5BAC1] hover:text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    <CopyPlus className="w-3.5 h-3.5" />
-                    <span>{t.controls.saveAsNewSeparate}</span>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {isSaving
+                        ? t.controls.saving
+                        : isDraftExisting
+                          ? t.controls.saveChangesInPreset
+                          : t.controls.saveAsPreset}
+                    </span>
                   </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleActivatePreset(draft)}
+                    disabled={isActivating}
+                    className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>
+                      {isActivating ? t.controls.startingActivity : t.controls.startActivity}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSavePreset(false)}
+                    disabled={isSaving}
+                    className="py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {isSaving
+                        ? t.controls.saving
+                        : isDraftExisting
+                          ? t.controls.saveChanges
+                          : t.controls.saveAsPreset}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {isDraftExisting && (
+                <button
+                  type="button"
+                  onClick={() => handleSavePreset(true)}
+                  disabled={isSaving}
+                  className="w-full py-2 px-3 rounded-xl bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-[#B5BAC1] hover:text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <CopyPlus className="w-3.5 h-3.5" />
+                  <span>{t.controls.saveAsNewSeparate}</span>
+                </button>
+              )}
+              </div>
+
+              {/* Physical Right Switch Arrow (Neutral at rest, ignites pink/violet on click & fades out) */}
+              <button
+                type="button"
+                onClick={() => handleSwitchPreset(1)}
+                disabled={presets.length <= 1}
+                aria-label={t.preview.nextPreset}
+                title={t.preview.nextPreset}
+                className={`group relative w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-[#15181F] hover:bg-[#1D2230] border border-white/[0.1] hover:border-white/[0.2] active:scale-95 disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-[#B5BAC1] hover:text-white transition-colors shrink-0 cursor-pointer ${
+                  animationsEnabled && cardAnim.active && cardAnim.dir === 'next'
+                    ? 'animate-arrow-spark'
+                    : ''
+                }`}
+              >
+                {animationsEnabled && cardAnim.active && cardAnim.dir === 'next' && (
+                  <span
+                    key={`right-fx-${cardAnim.seq}`}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-[1.5px] rounded-2xl p-[1.5px] bg-gradient-to-br from-[#5865F2] via-[#A855F7] to-[#EC4899] animate-arrow-gradient-fade"
+                  >
+                    <span className="relative flex w-full h-full rounded-[14.5px] bg-[#1B152C] items-center justify-center text-[#F9A8D4]">
+                      <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6 translate-x-0.5" />
+                      <Zap className="w-2.5 h-2.5 text-[#EC4899] absolute top-1.5 left-1.5" />
+                    </span>
+                  </span>
                 )}
-              </aside>
+                <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6 group-hover:translate-x-0.5 transition-transform duration-150" />
+              </button>
             </div>
           </div>
         ) : (
@@ -988,11 +1182,13 @@ export default function App() {
             onStop={handleStopActivity}
             onEdit={(preset) => {
               setDraft(preset);
+              setCardAnim({ seq: 0, dir: null, active: false });
               setActiveTab('editor');
             }}
             onDelete={handleDeletePreset}
             onCreateNew={() => {
               setDraft(createBlankPreset(authStatus.defaultApplicationId, lang));
+              setCardAnim({ seq: 0, dir: null, active: false });
               setActiveTab('editor');
             }}
             onExportPresets={handleExportPresets}
@@ -1000,6 +1196,31 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Settings Modal (Animations Toggle & Language) */}
+      <SettingsModal
+        open={settingsModalOpen}
+        lang={lang}
+        animationsEnabled={animationsEnabled}
+        onToggleAnimations={handleToggleAnimations}
+        onChangeLang={setLang}
+        onClose={() => setSettingsModalOpen(false)}
+      />
+
+      {/* Focused Click-to-Edit Modal for Card Elements */}
+      <FieldEditModal
+        field={editingField}
+        draft={draft}
+        user={authStatus.user}
+        defaultApplicationId={authStatus.defaultApplicationId}
+        nowMs={nowMs}
+        activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
+        ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
+        appStartedAt={rpcStatus.appStartedAt ?? null}
+        lang={lang}
+        onChange={setDraft}
+        onClose={() => setEditingField(null)}
+      />
 
       {/* Discord App vs Browser Real Connection Modal */}
       <DiscordConnectModal

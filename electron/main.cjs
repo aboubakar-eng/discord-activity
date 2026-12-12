@@ -52,13 +52,24 @@ function isSafeHttpUrl(raw) {
   return /^https?:\/\/.+/i.test(trimmed) && trimmed.length <= 512;
 }
 
-function buildActivityPayload(preset, activatedAtMs) {
+function getLocalMidnightSec(nowMs) {
+  const d = new Date(nowMs);
+  return Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime() / 1000);
+}
+
+function buildActivityPayload(preset, activatedAtMs, ipcConnectedAtMs, appStartedAtMs) {
   const actType = Number(preset.activityType) || 0;
   const activity = { type: actType, instance: false };
+
+  // CustomRP 1.19 Name override (Discord accepts name >= 2 chars in SET_ACTIVITY)
+  const customName =
+    preset.appName && typeof preset.appName === 'string' ? preset.appName.trim() : '';
+  if (customName.length >= 2) {
+    activity.name = customName.slice(0, 128);
+  }
+
   const effectiveDetails =
-    (preset.details && typeof preset.details === 'string' && preset.details.trim()) ||
-    (preset.appName && typeof preset.appName === 'string' && preset.appName.trim()) ||
-    '';
+    preset.details && typeof preset.details === 'string' ? preset.details.trim() : '';
   if (effectiveDetails) {
     activity.details = effectiveDetails.slice(0, 128);
     if (isSafeHttpUrl(preset.detailsUrl)) {
@@ -91,7 +102,7 @@ function buildActivityPayload(preset, activatedAtMs) {
   const displayType =
     preset.statusDisplayType === 0 || preset.statusDisplayType === 1 || preset.statusDisplayType === 2
       ? preset.statusDisplayType
-      : 2;
+      : 0;
   if (displayType === 2 && activity.details) {
     activity.status_display_type = 2;
   } else if (displayType === 1 && activity.state) {
@@ -105,9 +116,23 @@ function buildActivityPayload(preset, activatedAtMs) {
   } else if (preset.timestampMode === 'cumulative') {
     const accum = Math.max(0, Math.floor(Number(preset.accumulatedSeconds) || 0));
     activity.timestamps = { start: Math.floor(activatedAtMs / 1000) - accum };
-  } else if (preset.timestampMode === 'custom_start' && preset.customStartIso) {
-    const startMs = Date.parse(preset.customStartIso);
-    if (!Number.isNaN(startMs)) activity.timestamps = { start: Math.floor(startMs / 1000) };
+  } else if (preset.timestampMode === 'since_connection') {
+    activity.timestamps = { start: Math.floor((ipcConnectedAtMs || activatedAtMs) / 1000) };
+  } else if (preset.timestampMode === 'since_app_start') {
+    activity.timestamps = { start: Math.floor((appStartedAtMs || activatedAtMs) / 1000) };
+  } else if (preset.timestampMode === 'local_time') {
+    activity.timestamps = { start: getLocalMidnightSec(activatedAtMs) };
+  } else if (preset.timestampMode === 'custom_start') {
+    const ts = {};
+    if (preset.customStartIso) {
+      const startMs = Date.parse(preset.customStartIso);
+      if (!Number.isNaN(startMs)) ts.start = Math.floor(startMs / 1000);
+    }
+    if (preset.customEndEnabled && preset.customEndIso) {
+      const endMs = Date.parse(preset.customEndIso);
+      if (!Number.isNaN(endMs)) ts.end = Math.floor(endMs / 1000);
+    }
+    if (Object.keys(ts).length > 0) activity.timestamps = ts;
   } else if (preset.timestampMode === 'countdown' && preset.customEndIso) {
     const endMs = Date.parse(preset.customEndIso);
     if (!Number.isNaN(endMs)) {
@@ -158,6 +183,8 @@ class DesktopDiscordIpc {
     this.connected = false;
     this.clientId = null;
     this.defaultClientId = null;
+    this.ipcConnectedAt = null;
+    this.appStartedAt = Date.now();
     this.ipcUser = null;
     this.activePresetId = null;
     this.activePresetMode = null;
@@ -172,6 +199,8 @@ class DesktopDiscordIpc {
     return {
       ipcConnected: this.connected,
       ipcClientId: this.clientId,
+      ipcConnectedAt: this.ipcConnectedAt,
+      appStartedAt: this.appStartedAt,
       ipcUser: this.ipcUser,
       activePresetId: this.activePresetId,
       activeStartedAt: this.activeStartedAt,
@@ -190,6 +219,7 @@ class DesktopDiscordIpc {
     }
     this.connected = false;
     this.clientId = null;
+    this.ipcConnectedAt = null;
     this.ipcUser = null;
     this.rxBuffer = Buffer.alloc(0);
   }
@@ -246,6 +276,7 @@ class DesktopDiscordIpc {
         const ready = await this.handshake(sock, trimmed);
         if (ready) {
           this.connected = true;
+          this.ipcConnectedAt = Date.now();
           this.lastError = null;
           return this.getStatus();
         }
@@ -378,7 +409,10 @@ class DesktopDiscordIpc {
         this.socket.write(
           encodeFrame(OP_FRAME, {
             cmd: 'SET_ACTIVITY',
-            args: { pid: process.pid, activity: buildActivityPayload(preset, now) },
+            args: {
+              pid: process.pid,
+              activity: buildActivityPayload(preset, now, this.ipcConnectedAt, this.appStartedAt),
+            },
             nonce: crypto.randomUUID(),
           }),
         );
@@ -743,6 +777,34 @@ function startEmbeddedServer(distDir) {
           });
         } catch {
           sendJson(res, 502, { error: 'تعذّر جلب اسم التطبيق من ديسكورد.' });
+        }
+        return;
+      }
+
+      if (pathname.startsWith('/api/rpc/app-assets/') && req.method === 'GET') {
+        const appId = pathname.slice('/api/rpc/app-assets/'.length).trim();
+        if (!/^\d{17,20}$/.test(appId)) {
+          sendJson(res, 400, { assets: [] });
+          return;
+        }
+        try {
+          const resp = await fetchWithTimeout(
+            `https://discord.com/api/v10/oauth2/applications/${appId}/assets`,
+            { headers: { Accept: 'application/json' } },
+          );
+          if (!resp.ok) {
+            sendJson(res, 200, { assets: [] });
+            return;
+          }
+          const list = await resp.json();
+          const assets = Array.isArray(list)
+            ? list
+                .filter((a) => a && typeof a.name === 'string')
+                .map((a) => ({ id: String(a.id || ''), name: String(a.name) }))
+            : [];
+          sendJson(res, 200, { assets });
+        } catch {
+          sendJson(res, 200, { assets: [] });
         }
         return;
       }

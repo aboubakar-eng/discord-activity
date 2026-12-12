@@ -1,7 +1,15 @@
 export type ActivityTypeCode = 0 | 2 | 3 | 5;
 // 0 = Playing (يلعب), 2 = Listening (يستمع), 3 = Watching (يشاهد), 5 = Competing (يتنافس)
 
-export type TimestampMode = 'now' | 'cumulative' | 'custom_start' | 'countdown' | 'none';
+export type TimestampMode =
+  | 'cumulative'
+  | 'now'
+  | 'since_connection'
+  | 'since_app_start'
+  | 'local_time'
+  | 'custom_start'
+  | 'countdown'
+  | 'none';
 
 export type StatusDisplayType = 0 | 1 | 2;
 // 0 = Application Name, 1 = State (السطر الثاني), 2 = Details (السطر الأول)
@@ -27,6 +35,7 @@ export interface ActivityPreset {
   accumulatedSeconds: number;
   customStartIso: string;
   customEndIso: string;
+  customEndEnabled?: boolean;
   largeImage: string;
   largeText: string;
   largeUrl?: string;
@@ -54,6 +63,8 @@ export interface DiscordUserProfile {
 export interface RpcStatusResponse {
   ipcConnected: boolean;
   ipcClientId: string | null;
+  ipcConnectedAt?: number | null;
+  appStartedAt?: number;
   ipcUser: DiscordUserProfile | null;
   activePresetId: string | null;
   activeStartedAt: number | null;

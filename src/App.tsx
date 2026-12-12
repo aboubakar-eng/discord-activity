@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CopyPlus, LogIn, LogOut, Play, Plus, Save, Square } from 'lucide-react';
+import { CopyPlus, LogIn, LogOut, Play, Plus, RefreshCw, Save, Square } from 'lucide-react';
 import type { ActivityPreset, DiscordUserProfile, RpcStatusResponse } from './types/presence';
 import { toDatetimeLocalValue } from './lib/presenceUtils';
 import { DiscordConnectModal } from './components/DiscordConnectModal';
@@ -48,6 +48,7 @@ function createBlankPreset(defaultAppId: string): ActivityPreset {
     accumulatedSeconds: 0,
     customStartIso: twoHoursAgo,
     customEndIso: twoHoursLater,
+    customEndEnabled: false,
     largeImage: '/src/assets/images/preset_gaming_night_1797000079599.jpg',
     largeText: '',
     largeUrl: '',
@@ -233,7 +234,7 @@ export default function App() {
         showToast(
           'success',
           status.ipcConnected
-            ? `تم تشغيل «${targetPreset.presetName}» على حسابك في ديسكورد.`
+            ? `تم تحديث وتشغيل «${targetPreset.presetName}» على حسابك في ديسكورد.`
             : `تم تفعيل «${targetPreset.presetName}». اربط تطبيق ديسكورد ليظهر مباشرة في حسابك.`,
         );
       }
@@ -242,6 +243,22 @@ export default function App() {
     } finally {
       setIsActivating(false);
     }
+  };
+
+  const handleLiveUpdatePresence = async () => {
+    let payload = draft;
+    if (
+      isDraftActive &&
+      draft.timestampMode === 'cumulative' &&
+      rpcStatus.activeStartedAt !== null
+    ) {
+      const savedBase = presets.find((p) => p.id === draft.id)?.accumulatedSeconds;
+      if (savedBase !== undefined && draft.accumulatedSeconds === savedBase) {
+        const deltaSec = Math.max(0, Math.floor((Date.now() - rpcStatus.activeStartedAt) / 1000));
+        payload = { ...draft, accumulatedSeconds: savedBase + deltaSec };
+      }
+    }
+    await handleActivatePreset(payload);
   };
 
   const handleStopActivity = async () => {
@@ -495,6 +512,8 @@ export default function App() {
                   defaultApplicationId={authStatus.defaultApplicationId}
                   nowMs={nowMs}
                   activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
+                  ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
+                  appStartedAt={rpcStatus.appStartedAt ?? null}
                   onChange={setDraft}
                 />
               </div>
@@ -506,6 +525,8 @@ export default function App() {
                   isLiveActive={isDraftActive}
                   ipcConnected={rpcStatus.ipcConnected}
                   activeStartedAt={isDraftActive ? rpcStatus.activeStartedAt : null}
+                  ipcConnectedAt={rpcStatus.ipcConnectedAt ?? null}
+                  appStartedAt={rpcStatus.appStartedAt ?? null}
                   nowMs={nowMs}
                   onSelectField={setHighlightedField}
                   onChangePartyEmoji={(emoji) => setDraft((prev) => ({ ...prev, partyEmoji: emoji }))}
@@ -527,17 +548,41 @@ export default function App() {
                 )}
 
                 {/* Primary Controls directly under preview */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  {isDraftActive ? (
+                {isDraftActive ? (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleLiveUpdatePresence}
+                        disabled={isActivating}
+                        className="py-2.5 px-4 rounded-xl bg-[#23A55A] hover:bg-[#1E8E4C] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isActivating ? 'animate-spin' : ''}`} />
+                        <span>{isActivating ? 'جاري التحديث...' : 'تحديث النشاط'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleStopActivity}
+                        className="py-2.5 px-4 rounded-xl bg-[#DA373C] hover:bg-[#C12D32] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                        <span>إيقاف النشاط</span>
+                      </button>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={handleStopActivity}
-                      className="py-2.5 px-4 rounded-xl bg-[#DA373C] hover:bg-[#C12D32] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      onClick={() => handleSavePreset(false)}
+                      disabled={isSaving}
+                      className="w-full py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span>إيقاف النشاط</span>
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isSaving ? 'جاري الحفظ...' : isDraftExisting ? 'حفظ التعديلات في القالب' : 'حفظ كقالب'}</span>
                     </button>
-                  ) : (
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
                       onClick={() => handleActivatePreset(draft)}
@@ -547,18 +592,18 @@ export default function App() {
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>{isActivating ? 'جاري التفعيل...' : 'تشغيل النشاط'}</span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => handleSavePreset(false)}
-                    disabled={isSaving}
-                    className="py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{isSaving ? 'جاري الحفظ...' : isDraftExisting ? 'حفظ التعديلات' : 'حفظ كقالب'}</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSavePreset(false)}
+                      disabled={isSaving}
+                      className="py-2.5 px-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isSaving ? 'جاري الحفظ...' : isDraftExisting ? 'حفظ التعديلات' : 'حفظ كقالب'}</span>
+                    </button>
+                  </div>
+                )}
 
                 {isDraftExisting && (
                   <button

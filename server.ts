@@ -428,6 +428,37 @@ app.get('/api/rpc/app-info/:appId', async (req, res) => {
   }
 });
 
+app.get('/api/rpc/app-assets/:appId', async (req, res) => {
+  const appId = String(req.params['appId'] || '').trim();
+  if (!/^\d{17,20}$/.test(appId)) {
+    res.status(400).json({ assets: [] });
+    return;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(`https://discord.com/api/v10/oauth2/applications/${appId}/assets`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      res.json({ assets: [] });
+      return;
+    }
+    const list = (await resp.json()) as Array<{ id?: string; name?: string }>;
+    const assets = Array.isArray(list)
+      ? list
+          .filter((a) => a && typeof a.name === 'string')
+          .map((a) => ({ id: String(a.id || ''), name: String(a.name) }))
+      : [];
+    res.json({ assets });
+  } catch {
+    res.json({ assets: [] });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
 app.post(
   '/api/upload-image',
   express.raw({

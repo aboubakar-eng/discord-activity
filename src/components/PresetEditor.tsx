@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   ImagePlus,
-  Link2,
   Loader2,
   Plus,
   RefreshCw,
@@ -27,6 +24,8 @@ interface PresetEditorProps {
   defaultApplicationId: string;
   nowMs: number;
   activeStartedAt: number | null;
+  ipcConnectedAt?: number | null;
+  appStartedAt?: number | null;
   onChange: (next: ActivityPreset) => void;
 }
 
@@ -37,18 +36,24 @@ const ACTIVITY_OPTIONS: { code: ActivityTypeCode; label: string }[] = [
   { code: 5, label: 'يتنافس' },
 ];
 
-const TIME_MODES: { id: TimestampMode; label: string }[] = [
-  { id: 'cumulative', label: 'إجمالي الوقت' },
-  { id: 'now', label: 'من الآن' },
-  { id: 'custom_start', label: 'من تاريخ محدد' },
-  { id: 'countdown', label: 'عدّاد تنازلي' },
-  { id: 'none', label: 'إخفاء' },
-];
-
 const DISPLAY_OPTIONS: { id: StatusDisplayType; label: string }[] = [
+  { id: 0, label: 'الاسم' },
   { id: 2, label: 'السطر الأول' },
   { id: 1, label: 'السطر الثاني' },
-  { id: 0, label: 'اسم التطبيق' },
+];
+
+const TIME_MODES: { id: TimestampMode; label: string; hint?: string }[] = [
+  { id: 'cumulative', label: 'إجمالي الوقت' },
+  { id: 'now', label: 'منذ آخر تحديث', hint: 'يبدأ العد من 00:00 في كل مرة تضغط فيها «تحديث النشاط».' },
+  { id: 'since_connection', label: 'منذ الاتصال', hint: 'يحسب المدة منذ لحظة اتصالك بتطبيق ديسكورد ولا يتصفر عند تحديث النص.' },
+  { id: 'since_app_start', label: 'منذ فتح البرنامج', hint: 'يحسب المدة منذ لحظة تشغيل Presence Studio على جهازك.' },
+  {
+    id: 'local_time',
+    label: 'وقتك المحلي',
+    hint: 'يعرض الساعة المحلية الحقيقية على جهازك (24 ساعة) كعدّاد حي في بروفايلك — تماماً مثل CustomRP.',
+  },
+  { id: 'custom_start', label: 'وقت مخصّص' },
+  { id: 'none', label: 'إخفاء' },
 ];
 
 export function PresetEditor({
@@ -57,16 +62,13 @@ export function PresetEditor({
   defaultApplicationId,
   nowMs,
   activeStartedAt,
+  ipcConnectedAt = null,
+  appStartedAt = null,
   onChange,
 }: PresetEditorProps) {
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [openUrlFields, setOpenUrlFields] = useState<{
-    details: boolean;
-    state: boolean;
-    large: boolean;
-  }>({ details: false, state: false, large: false });
   const [fetchingAppName, setFetchingAppName] = useState(false);
   const [appLookupMsg, setAppLookupMsg] = useState<string | null>(null);
+  const [discordAssets, setDiscordAssets] = useState<{ id: string; name: string }[]>([]);
   const [uploadingSlot, setUploadingSlot] = useState<'largeImage' | 'smallImage' | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const largeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -77,6 +79,35 @@ export function PresetEditor({
     draft.statusDisplayType === 0 || draft.statusDisplayType === 1 || draft.statusDisplayType === 2
       ? draft.statusDisplayType
       : 2;
+
+  // Fetch Discord Developer Portal Rich Presence Art Assets for the active Application ID
+  useEffect(() => {
+    if (!/^\d{17,20}$/.test(effectiveAppId)) {
+      setDiscordAssets([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const resp = await fetch(`/api/rpc/app-assets/${encodeURIComponent(effectiveAppId)}`, {
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          setDiscordAssets([]);
+          return;
+        }
+        const data = (await resp.json()) as { assets?: { id: string; name: string }[] };
+        setDiscordAssets(Array.isArray(data.assets) ? data.assets : []);
+      } catch {
+        // Ignore aborted or network errors
+      }
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [effectiveAppId]);
 
   const handleFetchDiscordAppName = async (targetId?: string) => {
     const idToCheck = (targetId ?? effectiveAppId).trim();
@@ -93,7 +124,7 @@ export function PresetEditor({
         throw new Error(data.error || 'تعذّر جلب اسم التطبيق.');
       }
       onChange({ ...draft, appName: data.name });
-      setAppLookupMsg(`تم جلب الاسم الحقيقي من ديسكورد: ${data.name}`);
+      setAppLookupMsg(`تم جلب الاسم من بوابة ديسكورد: ${data.name}`);
     } catch (err) {
       setAppLookupMsg(err instanceof Error ? err.message : 'تعذّر جلب اسم التطبيق.');
     } finally {
@@ -101,7 +132,13 @@ export function PresetEditor({
     }
   };
 
-  const duration = computeActiveDuration(draft, activeStartedAt, nowMs);
+  const duration = computeActiveDuration(
+    draft,
+    activeStartedAt,
+    nowMs,
+    ipcConnectedAt,
+    appStartedAt,
+  );
 
   const handleFileUpload = async (
     slot: 'largeImage' | 'smallImage',
@@ -180,17 +217,18 @@ export function PresetEditor({
     });
   };
 
-  const applyCountdownMinutes = (mins: number) => {
+  const applyEndInMinutes = (mins: number) => {
     onChange({
       ...draft,
-      timestampMode: 'countdown',
+      timestampMode: draft.timestampMode === 'countdown' ? 'countdown' : 'custom_start',
+      customEndEnabled: true,
       customEndIso: toDatetimeLocalValue(new Date(Date.now() + mins * 60 * 1000)),
     });
   };
 
   const handleAddButton = () => {
     if (draft.buttons.length >= 2) return;
-    update('buttons', [...draft.buttons, { label: 'دخول السيرفر', url: 'https://discord.com' }]);
+    update('buttons', [...draft.buttons, { label: 'زيارة الرابط', url: 'https://discord.com' }]);
   };
 
   const handleUpdateButton = (idx: number, key: 'label' | 'url', value: string) => {
@@ -210,158 +248,25 @@ export function PresetEditor({
   const ringIf = (field: EditableCardField) =>
     highlightedField === field ? 'ring-2 ring-[#5865F2] border-[#5865F2]' : '';
 
+  const selectedTimeMeta = TIME_MODES.find((m) => m.id === draft.timestampMode);
+
   return (
-    <div className="space-y-7">
-      {/* Block 1: Type, Preset Name, Details, State + Counter */}
+    <div className="space-y-6">
+      {/* Shared datalist for Discord Developer Portal Art Assets */}
+      <datalist id="discord-art-assets">
+        {discordAssets.map((a) => (
+          <option key={a.id} value={a.name} />
+        ))}
+      </datalist>
+
+      {/* Block 1: ID, Type, Display, Preset Name */}
       <section className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
-          <div id="field-activityType" className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#B5BAC1]">نوع النشاط في ديسكورد</label>
-            <div className="grid grid-cols-4 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
-              {ACTIVITY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.code}
-                  type="button"
-                  onClick={() => update('activityType', opt.code)}
-                  className={`py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    draft.activityType === opt.code
-                      ? 'bg-[#5865F2] text-white'
-                      : 'text-[#949BA4] hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="field-presetName" className="block text-xs font-medium text-[#B5BAC1]">
-              اسم القالب <span className="text-[#6D7380]">(للتنظيم هنا فقط)</span>
-            </label>
-            <input
-              id="field-presetName"
-              type="text"
-              maxLength={64}
-              value={draft.presetName}
-              onChange={(e) => update('presetName', e.target.value)}
-              placeholder="Week 6"
-              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('presetName')}`}
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="field-details" className="text-xs font-medium text-[#B5BAC1]">
-                السطر الأول (الوصف)
-              </label>
-              <button
-                type="button"
-                onClick={() => setOpenUrlFields((p) => ({ ...p, details: !p.details }))}
-                title="إضافة رابط قابل للضغط للسطر الأول"
-                className={`text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  draft.detailsUrl?.trim() || openUrlFields.details
-                    ? 'text-[#8C96F8]'
-                    : 'text-[#6D7380] hover:text-[#B5BAC1]'
-                }`}
-              >
-                <Link2 className="w-3 h-3" />
-                <span>{draft.detailsUrl?.trim() ? 'رابط مضاف' : 'رابط'}</span>
-              </button>
-            </div>
-            <input
-              id="field-details"
-              type="text"
-              maxLength={128}
-              value={draft.details}
-              onChange={(e) => update('details', e.target.value)}
-              placeholder="CS50's Introduction to Computer Science"
-              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('details')}`}
-            />
-            {(openUrlFields.details || Boolean(draft.detailsUrl?.trim())) && (
-              <input
-                type="url"
-                dir="ltr"
-                maxLength={512}
-                value={draft.detailsUrl || ''}
-                onChange={(e) => update('detailsUrl', e.target.value)}
-                placeholder="https://... (رابط عند الضغط على السطر الأول)"
-                className="w-full px-3 py-1.5 text-xs font-mono text-left bg-[#101319] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
-              />
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="field-state" className="text-xs font-medium text-[#B5BAC1]">
-                السطر الثاني (الحالة)
-              </label>
-              <button
-                type="button"
-                onClick={() => setOpenUrlFields((p) => ({ ...p, state: !p.state }))}
-                title="إضافة رابط قابل للضغط للسطر الثاني"
-                className={`text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  draft.stateUrl?.trim() || openUrlFields.state
-                    ? 'text-[#8C96F8]'
-                    : 'text-[#6D7380] hover:text-[#B5BAC1]'
-                }`}
-              >
-                <Link2 className="w-3 h-3" />
-                <span>{draft.stateUrl?.trim() ? 'رابط مضاف' : 'رابط'}</span>
-              </button>
-            </div>
-            <input
-              id="field-state"
-              type="text"
-              maxLength={128}
-              value={draft.state}
-              onChange={(e) => update('state', e.target.value)}
-              placeholder="Week 6 · Python · lesson"
-              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('state')}`}
-            />
-            {(openUrlFields.state || Boolean(draft.stateUrl?.trim())) && (
-              <input
-                type="url"
-                dir="ltr"
-                maxLength={512}
-                value={draft.stateUrl || ''}
-                onChange={(e) => update('stateUrl', e.target.value)}
-                placeholder="https://... (رابط عند الضغط على السطر الثاني)"
-                className="w-full px-3 py-1.5 text-xs font-mono text-left bg-[#101319] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
-              />
-            )}
-          </div>
-
-          {/* Member List Display Priority (status_display_type) */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#B5BAC1]">
-              ما يظهر في قائمة الأعضاء
-            </label>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
-              {DISPLAY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => update('statusDisplayType', opt.id)}
-                  className={`py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    activeDisplayType === opt.id
-                      ? 'bg-[#262B38] text-white'
-                      : 'text-[#949BA4] hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Per-Preset Application ID Switcher (CustomRP / PreMiD style) */}
+          {/* Application ID (CustomRP ID) */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <label htmlFor="field-appId" className="text-xs font-medium text-[#B5BAC1]">
-                معرّف التطبيق (Application ID)
+                معرّف التطبيق (ID)
               </label>
               <a
                 href={
@@ -396,7 +301,7 @@ export function PresetEditor({
                 type="button"
                 onClick={() => handleFetchDiscordAppName()}
                 disabled={fetchingAppName || !effectiveAppId}
-                title="جلب اسم التطبيق الحقيقي من ديسكورد"
+                title="جلب اسم التطبيق من بوابة ديسكورد"
                 className="px-2.5 py-2 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.08] text-xs text-[#DBDEE1] hover:text-white disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${fetchingAppName ? 'animate-spin' : ''}`} />
@@ -406,23 +311,156 @@ export function PresetEditor({
             {appLookupMsg && <p className="text-[11px] text-[#949BA4]">{appLookupMsg}</p>}
           </div>
 
-          <div className="sm:col-span-2 space-y-1.5">
-            <label htmlFor="field-appName" className="block text-xs font-medium text-[#B5BAC1]">
-              اسم التطبيق <span className="text-[#6D7380]">(يعرض في المعاينة — بدّل Application ID أو الاسم ببوابة ديسكورد لتغييره لكل قالب)</span>
+          {/* Preset Name (Library Organizer) */}
+          <div className="space-y-1.5">
+            <label htmlFor="field-presetName" className="block text-xs font-medium text-[#B5BAC1]">
+              اسم القالب <span className="text-[#6D7380]">(للتنظيم في مكتبتك فقط)</span>
             </label>
             <input
-              id="field-appName"
+              id="field-presetName"
               type="text"
               maxLength={64}
-              value={draft.appName}
-              onChange={(e) => update('appName', e.target.value)}
-              placeholder="مثال: CS50 أو edX أو Valorant"
-              className={`w-full px-3.5 py-2 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
+              value={draft.presetName}
+              onChange={(e) => update('presetName', e.target.value)}
+              placeholder="Week 6"
+              className={`w-full px-3.5 py-2 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('presetName')}`}
             />
           </div>
         </div>
 
-        {/* Inline Compact Counter / Party Toggle */}
+        {/* Type + Display Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div id="field-activityType" className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#B5BAC1]">نوع النشاط (Type)</label>
+            <div className="grid grid-cols-4 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
+              {ACTIVITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => update('activityType', opt.code)}
+                  className={`py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    draft.activityType === opt.code
+                      ? 'bg-[#5865F2] text-white'
+                      : 'text-[#949BA4] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#B5BAC1]">
+              العرض في قائمة الأعضاء (Display)
+            </label>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
+              {DISPLAY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => update('statusDisplayType', opt.id)}
+                  className={`py-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    activeDisplayType === opt.id
+                      ? 'bg-[#262B38] text-white'
+                      : 'text-[#949BA4] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Name (CustomRP 1.19 Direct Activity Name Override) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="field-appName" className="text-xs font-medium text-[#B5BAC1]">
+              اسم النشاط في ديسكورد (Name)
+            </label>
+            <span className="text-[11px] text-[#8C96F8]">
+              يستبدل اسم البوت مباشرة في ديسكورد
+            </span>
+          </div>
+          <input
+            id="field-appName"
+            type="text"
+            maxLength={128}
+            value={draft.appName}
+            onChange={(e) => update('appName', e.target.value)}
+            placeholder="مثال: CS50's Introduction to Computer Science (اتركه فارغاً لاستخدام اسم البوت)"
+            className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('appName')}`}
+          />
+        </div>
+
+        {/* Details + URL */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div className="sm:col-span-7 space-y-1.5">
+            <label htmlFor="field-details" className="block text-xs font-medium text-[#B5BAC1]">
+              السطر الأول (Details)
+            </label>
+            <input
+              id="field-details"
+              type="text"
+              maxLength={128}
+              value={draft.details}
+              onChange={(e) => update('details', e.target.value)}
+              placeholder="Python"
+              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('details')}`}
+            />
+          </div>
+          <div className="sm:col-span-5 space-y-1.5">
+            <label htmlFor="field-detailsUrl" className="block text-xs font-medium text-[#949BA4]">
+              رابط السطر الأول (URL)
+            </label>
+            <input
+              id="field-detailsUrl"
+              type="url"
+              dir="ltr"
+              maxLength={512}
+              value={draft.detailsUrl || ''}
+              onChange={(e) => update('detailsUrl', e.target.value)}
+              placeholder="https://... (اختياري)"
+              className="w-full px-3 py-2.5 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+            />
+          </div>
+        </div>
+
+        {/* State + URL */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div className="sm:col-span-7 space-y-1.5">
+            <label htmlFor="field-state" className="block text-xs font-medium text-[#B5BAC1]">
+              السطر الثاني (State)
+            </label>
+            <input
+              id="field-state"
+              type="text"
+              maxLength={128}
+              value={draft.state}
+              onChange={(e) => update('state', e.target.value)}
+              placeholder="lesson"
+              className={`w-full px-3.5 py-2.5 text-sm bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('state')}`}
+            />
+          </div>
+          <div className="sm:col-span-5 space-y-1.5">
+            <label htmlFor="field-stateUrl" className="block text-xs font-medium text-[#949BA4]">
+              رابط السطر الثاني (URL)
+            </label>
+            <input
+              id="field-stateUrl"
+              type="url"
+              dir="ltr"
+              maxLength={512}
+              value={draft.stateUrl || ''}
+              onChange={(e) => update('stateUrl', e.target.value)}
+              placeholder="https://... (اختياري)"
+              className="w-full px-3 py-2.5 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+            />
+          </div>
+        </div>
+
+        {/* Party / Counter with Custom Monochrome Icon Picker */}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-[#15181F] border border-white/[0.08] rounded-lg px-3.5 py-2.5">
           <div className="flex items-center gap-3">
             <button
@@ -436,9 +474,9 @@ export function PresetEditor({
                   : 'bg-[#1F2430] text-[#949BA4] hover:text-white'
               }`}
             >
-              {draft.partyEnabled ? 'العداد مفعّل' : 'إظهار العداد / الفريق'}
+              {draft.partyEnabled ? 'العداد مفعّل (Party)' : 'إظهار العداد / الفريق (Party)'}
             </button>
-            <span className="text-xs text-[#949BA4]">مثال: (3 من 12)</span>
+            <span className="text-xs text-[#949BA4]">مثال: (6 من 11)</span>
           </div>
 
           {draft.partyEnabled && (
@@ -477,7 +515,7 @@ export function PresetEditor({
 
       <div className="h-px bg-white/[0.07]" />
 
-      {/* Block 2: Time & Duration */}
+      {/* Block 2: Timestamp (All CustomRP 1.19 modes + our Cumulative Saved Timer) */}
       <section
         id="field-time-section"
         className={`space-y-3.5 rounded-xl transition-shadow ${
@@ -485,7 +523,7 @@ export function PresetEditor({
         }`}
       >
         <div className="flex items-center justify-between gap-2">
-          <label className="text-xs font-medium text-[#B5BAC1]">الوقت والمدة</label>
+          <label className="text-xs font-medium text-[#B5BAC1]">الوقت والمدة (Timestamp)</label>
           {duration.visible && (
             <span className="text-xs text-[#23A55A] font-medium tabular-nums">
               {duration.arabicSummary}
@@ -493,129 +531,206 @@ export function PresetEditor({
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 p-1 bg-[#15181F] border border-white/[0.08] rounded-lg">
-          {TIME_MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => update('timestampMode', m.id)}
-              className={`py-2 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                draft.timestampMode === m.id
-                  ? 'bg-[#262B38] text-white'
-                  : 'text-[#949BA4] hover:text-white'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 bg-[#15181F] border border-white/[0.08] rounded-xl">
+          {TIME_MODES.map((m) => {
+            const isSelected =
+              draft.timestampMode === m.id ||
+              (m.id === 'custom_start' && draft.timestampMode === 'countdown');
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  if (m.id === 'custom_start' && draft.timestampMode === 'countdown') {
+                    onChange({ ...draft, timestampMode: 'custom_start', customEndEnabled: true });
+                  } else {
+                    update('timestampMode', m.id);
+                  }
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#262B38] text-white border border-white/[0.08]'
+                    : 'text-[#949BA4] hover:text-white border border-transparent'
+                }`}
+              >
+                {m.label}
+              </button>
+            );
+          })}
         </div>
 
-        {draft.timestampMode === 'cumulative' && (() => {
-          const total = Math.max(0, Math.floor(Number(draft.accumulatedSeconds) || 0));
-          const days = Math.floor(total / 86400);
-          const hours = Math.floor((total % 86400) / 3600);
-          const minutes = Math.floor((total % 3600) / 60);
-          const seconds = total % 60;
-
-          const setParts = (d: number, h: number, m: number, s: number) => {
-            const safeD = Math.max(0, Math.min(36500, Math.floor(d) || 0));
-            const safeH = Math.max(0, Math.min(23, Math.floor(h) || 0));
-            const safeM = Math.max(0, Math.min(59, Math.floor(m) || 0));
-            const safeS = Math.max(0, Math.min(59, Math.floor(s) || 0));
-            update('accumulatedSeconds', safeD * 86400 + safeH * 3600 + safeM * 60 + safeS);
-          };
-
-          return (
-            <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-3">
-              <div className="flex flex-wrap items-end gap-2.5">
-                {[
-                  { label: 'أيام', val: days, max: 36500, onSet: (v: number) => setParts(v, hours, minutes, seconds) },
-                  { label: 'ساعات', val: hours, max: 23, onSet: (v: number) => setParts(days, v, minutes, seconds) },
-                  { label: 'دقائق', val: minutes, max: 59, onSet: (v: number) => setParts(days, hours, v, seconds) },
-                  { label: 'ثواني', val: seconds, max: 59, onSet: (v: number) => setParts(days, hours, minutes, v) },
-                ].map((part) => (
-                  <div key={part.label} className="w-[74px] space-y-1">
-                    <label className="block text-[11px] text-[#949BA4]">{part.label}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={part.max}
-                      value={part.val}
-                      onChange={(e) => part.onSet(Number(e.target.value))}
-                      className="w-full px-2.5 py-2 text-center text-sm font-mono tabular-nums bg-[#0E1014] border border-white/[0.1] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-                    />
-                  </div>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() => update('accumulatedSeconds', 0)}
-                  className="px-3 py-2 text-xs text-[#949BA4] hover:text-white bg-[#1E222D] hover:bg-[#282D3B] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>تصفير</span>
-                </button>
-              </div>
-              <p className="text-[11px] text-[#949BA4]">
-                يُحفظ وقتك تلقائياً عند الإيقاف أو إغلاق التطبيق ويكمل العد من نفس النقطة عند إعادة التشغيل.
-              </p>
-            </div>
-          );
-        })()}
-
-        {draft.timestampMode === 'custom_start' && (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <input
-              type="datetime-local"
-              dir="ltr"
-              value={draft.customStartIso}
-              onChange={(e) => update('customStartIso', e.target.value)}
-              className="px-3.5 py-2 text-sm font-mono bg-[#15181F] border border-white/[0.09] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-            />
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { label: 'قبل ساعة', h: 1 },
-                { label: 'قبل 6 ساعات', h: 6 },
-                { label: 'قبل يوم', h: 24 },
-                { label: 'قبل أسبوع', h: 168 },
-              ].map((q) => (
-                <button
-                  key={q.label}
-                  type="button"
-                  onClick={() => applyStartHoursAgo(q.h)}
-                  className="px-2.5 py-2 text-xs bg-[#15181F] hover:bg-[#1F2430] border border-white/[0.07] text-[#DBDEE1] rounded-lg whitespace-nowrap cursor-pointer"
-                >
-                  {q.label}
-                </button>
-              ))}
-            </div>
-          </div>
+        {selectedTimeMeta?.hint && (
+          <p className="text-[11px] text-[#949BA4] bg-[#15181F]/70 border border-white/[0.06] rounded-lg px-3 py-2">
+            {selectedTimeMeta.hint}
+          </p>
         )}
 
-        {draft.timestampMode === 'countdown' && (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <input
-              type="datetime-local"
-              dir="ltr"
-              value={draft.customEndIso}
-              onChange={(e) => update('customEndIso', e.target.value)}
-              className="px-3.5 py-2 text-sm font-mono bg-[#15181F] border border-white/[0.09] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-            />
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { label: '30 دقيقة', m: 30 },
-                { label: 'ساعة', m: 60 },
-                { label: 'ساعتان', m: 120 },
-              ].map((q) => (
-                <button
-                  key={q.label}
-                  type="button"
-                  onClick={() => applyCountdownMinutes(q.m)}
-                  className="px-2.5 py-2 text-xs bg-[#15181F] hover:bg-[#1F2430] border border-white/[0.07] text-[#DBDEE1] rounded-lg whitespace-nowrap cursor-pointer"
-                >
-                  بعد {q.label}
-                </button>
-              ))}
+        {/* Our signature Cumulative Saved Timer */}
+        {draft.timestampMode === 'cumulative' &&
+          (() => {
+            const total = Math.max(0, Math.floor(Number(draft.accumulatedSeconds) || 0));
+            const days = Math.floor(total / 86400);
+            const hours = Math.floor((total % 86400) / 3600);
+            const minutes = Math.floor((total % 3600) / 60);
+            const seconds = total % 60;
+
+            const setParts = (d: number, h: number, m: number, s: number) => {
+              const safeD = Math.max(0, Math.min(36500, Math.floor(d) || 0));
+              const safeH = Math.max(0, Math.min(23, Math.floor(h) || 0));
+              const safeM = Math.max(0, Math.min(59, Math.floor(m) || 0));
+              const safeS = Math.max(0, Math.min(59, Math.floor(s) || 0));
+              update('accumulatedSeconds', safeD * 86400 + safeH * 3600 + safeM * 60 + safeS);
+            };
+
+            return (
+              <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-end gap-2.5">
+                  {[
+                    {
+                      label: 'أيام',
+                      val: days,
+                      max: 36500,
+                      onSet: (v: number) => setParts(v, hours, minutes, seconds),
+                    },
+                    {
+                      label: 'ساعات',
+                      val: hours,
+                      max: 23,
+                      onSet: (v: number) => setParts(days, v, minutes, seconds),
+                    },
+                    {
+                      label: 'دقائق',
+                      val: minutes,
+                      max: 59,
+                      onSet: (v: number) => setParts(days, hours, v, seconds),
+                    },
+                    {
+                      label: 'ثواني',
+                      val: seconds,
+                      max: 59,
+                      onSet: (v: number) => setParts(days, hours, minutes, v),
+                    },
+                  ].map((part) => (
+                    <div key={part.label} className="w-[74px] space-y-1">
+                      <label className="block text-[11px] text-[#949BA4]">{part.label}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={part.max}
+                        value={part.val}
+                        onChange={(e) => part.onSet(Number(e.target.value))}
+                        className="w-full px-2.5 py-2 text-center text-sm font-mono tabular-nums bg-[#0E1014] border border-white/[0.1] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
+                      />
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => update('accumulatedSeconds', 0)}
+                    className="px-3 py-2 text-xs text-[#949BA4] hover:text-white bg-[#1E222D] hover:bg-[#282D3B] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>تصفير</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#949BA4]">
+                  يُحفظ وقتك تلقائياً عند الإيقاف أو إغلاق التطبيق ويكمل العد من نفس النقطة عند إعادة التشغيل.
+                </p>
+              </div>
+            );
+          })()}
+
+        {/* Custom Timestamp: Start + Optional End Checkbox (CustomRP 1.19 exact behavior) */}
+        {(draft.timestampMode === 'custom_start' || draft.timestampMode === 'countdown') && (
+          <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Start datetime */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-medium text-[#B5BAC1]">
+                  وقت البداية (Start)
+                </label>
+                <input
+                  type="datetime-local"
+                  dir="ltr"
+                  value={draft.customStartIso}
+                  onChange={(e) =>
+                    onChange({
+                      ...draft,
+                      timestampMode: 'custom_start',
+                      customStartIso: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono bg-[#0E1014] border border-white/[0.09] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
+                />
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { label: 'قبل ساعة', h: 1 },
+                    { label: 'قبل 6 ساعات', h: 6 },
+                    { label: 'قبل يوم', h: 24 },
+                  ].map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      onClick={() => applyStartHoursAgo(q.h)}
+                      className="px-2 py-1 text-[11px] bg-[#1E222D] hover:bg-[#282D3B] text-[#DBDEE1] rounded-md whitespace-nowrap cursor-pointer"
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Optional End datetime (Countdown / Progress Bar) */}
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-[11px] font-medium text-[#B5BAC1] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.customEndEnabled || draft.timestampMode === 'countdown')}
+                    onChange={(e) =>
+                      onChange({
+                        ...draft,
+                        timestampMode: 'custom_start',
+                        customEndEnabled: e.target.checked,
+                      })
+                    }
+                    className="rounded border-white/20 bg-[#0E1014] text-[#5865F2] focus:ring-[#5865F2] cursor-pointer"
+                  />
+                  <span>تفعيل وقت النهاية (End — عدّاد تنازلي)</span>
+                </label>
+                <input
+                  type="datetime-local"
+                  dir="ltr"
+                  disabled={!draft.customEndEnabled && draft.timestampMode !== 'countdown'}
+                  value={draft.customEndIso}
+                  onChange={(e) =>
+                    onChange({
+                      ...draft,
+                      timestampMode: 'custom_start',
+                      customEndEnabled: true,
+                      customEndIso: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono bg-[#0E1014] border border-white/[0.09] focus:border-[#5865F2] focus:outline-none rounded-lg text-white disabled:opacity-40"
+                />
+                {(draft.customEndEnabled || draft.timestampMode === 'countdown') && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { label: 'بعد 30 د', m: 30 },
+                      { label: 'بعد ساعة', m: 60 },
+                      { label: 'بعد ساعتين', m: 120 },
+                    ].map((q) => (
+                      <button
+                        key={q.label}
+                        type="button"
+                        onClick={() => applyEndInMinutes(q.m)}
+                        className="px-2 py-1 text-[11px] bg-[#1E222D] hover:bg-[#282D3B] text-[#DBDEE1] rounded-md whitespace-nowrap cursor-pointer"
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -623,73 +738,170 @@ export function PresetEditor({
 
       <div className="h-px bg-white/[0.07]" />
 
-      {/* Block 3: Image */}
-      <section className="space-y-2.5">
+      {/* Block 3: Large Image & Small Image (Full CustomRP Parity + PC Upload + Art Assets List) */}
+      <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor="field-largeImage" className="text-xs font-medium text-[#B5BAC1]">
-            الصورة
-          </label>
-          <button
-            type="button"
-            onClick={() => setOpenUrlFields((p) => ({ ...p, large: !p.large }))}
-            title="إضافة رابط عند الضغط على الصورة"
-            className={`text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
-              draft.largeUrl?.trim() || openUrlFields.large
-                ? 'text-[#8C96F8]'
-                : 'text-[#6D7380] hover:text-[#B5BAC1]'
-            }`}
-          >
-            <Link2 className="w-3 h-3" />
-            <span>{draft.largeUrl?.trim() ? 'رابط الصورة مضاف' : 'رابط عند الضغط على الصورة'}</span>
-          </button>
+          <span className="text-xs font-medium text-[#B5BAC1]">الصور (Large & Small Image)</span>
+          {discordAssets.length > 0 && (
+            <span className="text-[11px] text-[#8C96F8]">
+              {discordAssets.length} صورة جاهزة من بوابة ديسكورد (اخترها من الحقل)
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => largeFileInputRef.current?.click()}
-            disabled={uploadingSlot === 'largeImage'}
-            title="إرفاق صورة من جهازك"
-            aria-label="إرفاق صورة من جهازك"
-            className="w-11 h-11 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.1] hover:border-[#5865F2] disabled:opacity-60 flex items-center justify-center text-[#DBDEE1] hover:text-white transition-colors shrink-0 cursor-pointer"
-          >
-            {uploadingSlot === 'largeImage' ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#8C96F8]" />
-            ) : (
-              <ImagePlus className="w-4 h-4" />
-            )}
-          </button>
-          <input
-            ref={largeFileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            onChange={(e) => handleFileUpload('largeImage', e)}
-            className="hidden"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Large Image Column */}
+          <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5">
+            <span className="block text-xs font-semibold text-white">الصورة الكبيرة (Large Image)</span>
 
-          <input
-            id="field-largeImage"
-            type="text"
-            dir="ltr"
-            maxLength={512}
-            value={draft.largeImage}
-            onChange={(e) => update('largeImage', e.target.value)}
-            placeholder="https://... أو ارفع صورة من جهازك"
-            className={`flex-1 min-w-0 px-3.5 py-2.5 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('image')}`}
-          />
+            <div className="space-y-1">
+              <label htmlFor="field-largeImage" className="block text-[11px] text-[#949BA4]">
+                المفتاح أو الرابط (Key / URL)
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => largeFileInputRef.current?.click()}
+                  disabled={uploadingSlot === 'largeImage'}
+                  title="رفع صورة من جهازك"
+                  aria-label="رفع صورة من جهازك"
+                  className="w-9 h-9 rounded-lg bg-[#0E1014] hover:bg-[#1E222D] border border-white/[0.1] hover:border-[#5865F2] disabled:opacity-60 flex items-center justify-center text-[#DBDEE1] hover:text-white transition-colors shrink-0 cursor-pointer"
+                >
+                  {uploadingSlot === 'largeImage' ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#8C96F8]" />
+                  ) : (
+                    <ImagePlus className="w-4 h-4" />
+                  )}
+                </button>
+                <input
+                  ref={largeFileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => handleFileUpload('largeImage', e)}
+                  className="hidden"
+                />
+                <input
+                  id="field-largeImage"
+                  type="text"
+                  dir="ltr"
+                  list="discord-art-assets"
+                  maxLength={512}
+                  value={draft.largeImage}
+                  onChange={(e) => update('largeImage', e.target.value)}
+                  placeholder="https://... أو اسم Asset"
+                  className={`flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573] transition-shadow ${ringIf('image')}`}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="field-largeText" className="block text-[11px] text-[#949BA4]">
+                نص الصورة عند التمرير (Text)
+              </label>
+              <input
+                id="field-largeText"
+                type="text"
+                maxLength={128}
+                value={draft.largeText}
+                onChange={(e) => update('largeText', e.target.value)}
+                placeholder="يظهر عند وضع الماوس على الصورة"
+                className="w-full px-3 py-2 text-xs bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="field-largeUrl" className="block text-[11px] text-[#949BA4]">
+                رابط الصورة عند الضغط (URL)
+              </label>
+              <input
+                id="field-largeUrl"
+                type="url"
+                dir="ltr"
+                maxLength={512}
+                value={draft.largeUrl || ''}
+                onChange={(e) => update('largeUrl', e.target.value)}
+                placeholder="https://... (اختياري)"
+                className="w-full px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+              />
+            </div>
+          </div>
+
+          {/* Small Image Column */}
+          <div className="bg-[#15181F] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5">
+            <span className="block text-xs font-semibold text-white">الأيقونة الصغيرة (Small Image)</span>
+
+            <div className="space-y-1">
+              <label htmlFor="field-smallImage" className="block text-[11px] text-[#949BA4]">
+                المفتاح أو الرابط (Key / URL)
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => smallFileInputRef.current?.click()}
+                  disabled={uploadingSlot === 'smallImage'}
+                  title="رفع أيقونة من جهازك"
+                  aria-label="رفع أيقونة من جهازك"
+                  className="w-9 h-9 rounded-lg bg-[#0E1014] hover:bg-[#1E222D] border border-white/[0.1] hover:border-[#5865F2] disabled:opacity-60 flex items-center justify-center text-[#DBDEE1] hover:text-white transition-colors shrink-0 cursor-pointer"
+                >
+                  {uploadingSlot === 'smallImage' ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#8C96F8]" />
+                  ) : (
+                    <ImagePlus className="w-4 h-4" />
+                  )}
+                </button>
+                <input
+                  ref={smallFileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => handleFileUpload('smallImage', e)}
+                  className="hidden"
+                />
+                <input
+                  id="field-smallImage"
+                  type="text"
+                  dir="ltr"
+                  list="discord-art-assets"
+                  maxLength={512}
+                  value={draft.smallImage}
+                  onChange={(e) => update('smallImage', e.target.value)}
+                  placeholder="https://... أو اسم Asset"
+                  className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="field-smallText" className="block text-[11px] text-[#949BA4]">
+                نص الأيقونة عند التمرير (Text)
+              </label>
+              <input
+                id="field-smallText"
+                type="text"
+                maxLength={128}
+                value={draft.smallText}
+                onChange={(e) => update('smallText', e.target.value)}
+                placeholder="يظهر عند وضع الماوس على الأيقونة"
+                className="w-full px-3 py-2 text-xs bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white placeholder:text-[#5F6573]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="field-smallUrl" className="block text-[11px] text-[#949BA4]">
+                رابط الأيقونة عند الضغط (URL)
+              </label>
+              <input
+                id="field-smallUrl"
+                type="url"
+                dir="ltr"
+                maxLength={512}
+                value={draft.smallUrl || ''}
+                onChange={(e) => update('smallUrl', e.target.value)}
+                placeholder="https://... (اختياري)"
+                className="w-full px-3 py-2 text-xs font-mono text-left bg-[#0E1014] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
+              />
+            </div>
+          </div>
         </div>
-
-        {(openUrlFields.large || Boolean(draft.largeUrl?.trim())) && (
-          <input
-            type="url"
-            dir="ltr"
-            maxLength={512}
-            value={draft.largeUrl || ''}
-            onChange={(e) => update('largeUrl', e.target.value)}
-            placeholder="https://... (رابط يفتح عند الضغط على الصورة الكبيرة في ديسكورد)"
-            className="w-full px-3 py-1.5 text-xs font-mono text-left bg-[#101319] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-[#DBDEE1] placeholder:text-[#5F6573]"
-          />
-        )}
 
         {uploadError && (
           <p role="alert" className="text-xs text-[#FCA5A5]">
@@ -697,16 +909,16 @@ export function PresetEditor({
           </p>
         )}
 
-        {!uploadError && draft.largeImage.trim().startsWith('/') && (
+        {!uploadError && (draft.largeImage.trim().startsWith('/') || draft.smallImage.trim().startsWith('/')) && (
           <p className="text-[11px] text-[#F0B232]">
-            هذه الصورة محلية (تظهر بالمعاينة فقط). لظهورها في ديسكورد أعد رفعها أو الصق رابط صورة مباشر (https://...).
+            الصورة المحلية تظهر بالمعاينة فقط. لظهورها في ديسكورد أعد رفعها أو الصق رابط صورة مباشر (https://...).
           </p>
         )}
       </section>
 
       <div className="h-px bg-white/[0.07]" />
 
-      {/* Block 4: Action Buttons (max 2) */}
+      {/* Block 4: Action Buttons (Button 1 & Button 2) */}
       <section
         id="field-buttons-section"
         className={`space-y-3 rounded-xl transition-shadow ${
@@ -714,7 +926,7 @@ export function PresetEditor({
         }`}
       >
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-[#B5BAC1]">الأزرار والروابط</span>
+          <span className="text-xs font-medium text-[#B5BAC1]">الأزرار والروابط (Button 1 & 2)</span>
           {draft.buttons.length < 2 && (
             <button
               type="button"
@@ -736,7 +948,7 @@ export function PresetEditor({
                   maxLength={32}
                   value={btn.label}
                   onChange={(e) => handleUpdateButton(idx, 'label', e.target.value)}
-                  placeholder="نص الزر"
+                  placeholder={`نص الزر ${idx + 1}`}
                   className="w-2/5 px-3 py-2 text-xs bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
                 />
                 <input
@@ -761,107 +973,6 @@ export function PresetEditor({
           </div>
         )}
       </section>
-
-      {/* Collapsible Advanced Options (Keeps main screen uncluttered) */}
-      <div className="border-t border-white/[0.07] pt-4">
-        <button
-          type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          className="flex items-center gap-2 text-xs font-medium text-[#949BA4] hover:text-white transition-colors cursor-pointer"
-        >
-          {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          <span>خيارات إضافية (الأيقونة الصغيرة، تلميح الصورة، رابط الأيقونة)</span>
-        </button>
-
-        {showAdvanced && (
-          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="space-y-1.5">
-              <label htmlFor="adv-largeText" className="block text-xs text-[#949BA4]">
-                نص الصورة الكبيرة
-              </label>
-              <input
-                id="adv-largeText"
-                type="text"
-                maxLength={128}
-                value={draft.largeText}
-                onChange={(e) => update('largeText', e.target.value)}
-                placeholder="يظهر عند تمرير الماوس"
-                className="w-full px-3 py-2 text-xs bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="adv-smallImage" className="block text-xs text-[#949BA4]">
-                الأيقونة الصغيرة
-              </label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => smallFileInputRef.current?.click()}
-                  disabled={uploadingSlot === 'smallImage'}
-                  title="إرفاق أيقونة من جهازك"
-                  aria-label="إرفاق أيقونة من جهازك"
-                  className="w-9 h-9 rounded-lg bg-[#15181F] hover:bg-[#1E222D] border border-white/[0.1] hover:border-[#5865F2] disabled:opacity-60 flex items-center justify-center text-[#DBDEE1] shrink-0 cursor-pointer"
-                >
-                  {uploadingSlot === 'smallImage' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8C96F8]" />
-                  ) : (
-                    <ImagePlus className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                <input
-                  ref={smallFileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  onChange={(e) => handleFileUpload('smallImage', e)}
-                  className="hidden"
-                />
-                <input
-                  id="adv-smallImage"
-                  type="text"
-                  dir="ltr"
-                  maxLength={512}
-                  value={draft.smallImage}
-                  onChange={(e) => update('smallImage', e.target.value)}
-                  placeholder="https://... أو ارفع أيقونة"
-                  className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="adv-smallText" className="block text-xs text-[#949BA4]">
-                نص الأيقونة الصغيرة
-              </label>
-              <input
-                id="adv-smallText"
-                type="text"
-                maxLength={128}
-                value={draft.smallText}
-                onChange={(e) => update('smallText', e.target.value)}
-                placeholder="مثال: متصل باللعب"
-                className="w-full px-3 py-2 text-xs bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="adv-smallUrl" className="block text-xs text-[#949BA4]">
-                رابط الأيقونة الصغيرة (اختياري)
-              </label>
-              <input
-                id="adv-smallUrl"
-                type="url"
-                dir="ltr"
-                maxLength={512}
-                value={draft.smallUrl || ''}
-                onChange={(e) => update('smallUrl', e.target.value)}
-                placeholder="https://..."
-                className="w-full px-3 py-2 text-xs font-mono text-left bg-[#15181F] border border-white/[0.08] focus:border-[#5865F2] focus:outline-none rounded-lg text-white"
-              />
-            </div>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

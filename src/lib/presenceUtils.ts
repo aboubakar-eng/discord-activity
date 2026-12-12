@@ -119,6 +119,8 @@ export function computeActiveDuration(
   preset: ActivityPreset,
   activeStartedAtMs: number | null,
   nowMs: number,
+  ipcConnectedAtMs?: number | null,
+  appStartedAtMs?: number | null,
 ): ComputedDuration {
   if (preset.timestampMode === 'none') {
     return {
@@ -129,6 +131,34 @@ export function computeActiveDuration(
       unixStart: null,
       unixEnd: null,
       totalSeconds: 0,
+    };
+  }
+
+  if (preset.timestampMode === 'local_time') {
+    const now = new Date(nowMs);
+    const midnightMs = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      0,
+      0,
+      0,
+      0,
+    ).getTime();
+    const diffSec = Math.max(0, Math.floor((nowMs - midnightMs) / 1000));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const hh = Math.floor(diffSec / 3600);
+    const mm = Math.floor((diffSec % 3600) / 60);
+    const ss = diffSec % 60;
+    const clock24 = `${pad(hh)}:${pad(mm)}:${pad(ss)}`;
+    return {
+      visible: true,
+      isCountdown: false,
+      clockText: `${clock24} منقضية`,
+      arabicSummary: `وقتك المحلي: ${clock24}`,
+      unixStart: Math.floor(midnightMs / 1000),
+      unixEnd: null,
+      totalSeconds: diffSec,
     };
   }
 
@@ -164,11 +194,56 @@ export function computeActiveDuration(
     };
   }
 
+  if (preset.timestampMode === 'since_connection') {
+    const startMs = ipcConnectedAtMs ?? activeStartedAtMs ?? nowMs;
+    const diffSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+    return {
+      visible: true,
+      isCountdown: false,
+      clockText: `${formatClock(diffSec)} منقضية`,
+      arabicSummary: formatArabicDuration(diffSec, false),
+      unixStart: Math.floor(startMs / 1000),
+      unixEnd: null,
+      totalSeconds: diffSec,
+    };
+  }
+
+  if (preset.timestampMode === 'since_app_start') {
+    const startMs = appStartedAtMs ?? activeStartedAtMs ?? nowMs;
+    const diffSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+    return {
+      visible: true,
+      isCountdown: false,
+      clockText: `${formatClock(diffSec)} منقضية`,
+      arabicSummary: formatArabicDuration(diffSec, false),
+      unixStart: Math.floor(startMs / 1000),
+      unixEnd: null,
+      totalSeconds: diffSec,
+    };
+  }
+
   let startMs = activeStartedAtMs ?? nowMs;
-  if (preset.timestampMode === 'custom_start' && preset.customStartIso) {
-    const parsed = Date.parse(preset.customStartIso);
-    if (!Number.isNaN(parsed)) {
-      startMs = parsed;
+  if (preset.timestampMode === 'custom_start') {
+    if (preset.customStartIso) {
+      const parsed = Date.parse(preset.customStartIso);
+      if (!Number.isNaN(parsed)) {
+        startMs = parsed;
+      }
+    }
+    if (preset.customEndEnabled && preset.customEndIso) {
+      const parsedEnd = Date.parse(preset.customEndIso);
+      if (!Number.isNaN(parsedEnd)) {
+        const remSec = Math.max(0, Math.floor((parsedEnd - nowMs) / 1000));
+        return {
+          visible: true,
+          isCountdown: true,
+          clockText: `${formatClock(remSec)} متبقية`,
+          arabicSummary: formatArabicDuration(remSec, true),
+          unixStart: Math.floor(startMs / 1000),
+          unixEnd: Math.floor(parsedEnd / 1000),
+          totalSeconds: remSec,
+        };
+      }
     }
   }
 
@@ -228,7 +303,11 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
     type: preset.activityType,
     instance: false,
   };
-  const effectiveDetails = preset.details.trim() || preset.appName.trim();
+  const customName = preset.appName.trim();
+  if (customName.length >= 2) {
+    activity['name'] = customName.slice(0, 128);
+  }
+  const effectiveDetails = preset.details.trim() || (customName.length < 2 ? customName : '');
   if (effectiveDetails) {
     activity['details'] = effectiveDetails.slice(0, 128);
     if (isHttp(preset.detailsUrl)) activity['details_url'] = preset.detailsUrl!.trim();
@@ -260,15 +339,30 @@ export function buildLocalRunnerScript(preset: ActivityPreset, fallbackAppId: st
     displayType === 2 && activity['details'] ? 2 : displayType === 1 && activity['state'] ? 1 : 0;
 
   let timestampCode = '';
-  if (preset.timestampMode === 'now') {
+  if (
+    preset.timestampMode === 'now' ||
+    preset.timestampMode === 'since_connection' ||
+    preset.timestampMode === 'since_app_start'
+  ) {
     timestampCode = 'activity.timestamps = { start: Math.floor(Date.now() / 1000) };';
+  } else if (preset.timestampMode === 'local_time') {
+    timestampCode =
+      'const _now = new Date(); activity.timestamps = { start: Math.floor(new Date(_now.getFullYear(), _now.getMonth(), _now.getDate()).getTime() / 1000) };';
   } else if (preset.timestampMode === 'cumulative') {
     const accumSec = Math.max(0, Math.floor(Number(preset.accumulatedSeconds) || 0));
     timestampCode = `activity.timestamps = { start: Math.floor(Date.now() / 1000) - ${accumSec} };`;
-  } else if (preset.timestampMode === 'custom_start' && preset.customStartIso) {
-    const startSec = Math.floor(Date.parse(preset.customStartIso) / 1000);
-    if (!Number.isNaN(startSec)) {
-      timestampCode = `activity.timestamps = { start: ${startSec} };`;
+  } else if (preset.timestampMode === 'custom_start') {
+    const tsParts: string[] = [];
+    if (preset.customStartIso) {
+      const startSec = Math.floor(Date.parse(preset.customStartIso) / 1000);
+      if (!Number.isNaN(startSec)) tsParts.push(`start: ${startSec}`);
+    }
+    if (preset.customEndEnabled && preset.customEndIso) {
+      const endSec = Math.floor(Date.parse(preset.customEndIso) / 1000);
+      if (!Number.isNaN(endSec)) tsParts.push(`end: ${endSec}`);
+    }
+    if (tsParts.length > 0) {
+      timestampCode = `activity.timestamps = { ${tsParts.join(', ')} };`;
     }
   } else if (preset.timestampMode === 'countdown' && preset.customEndIso) {
     const endSec = Math.floor(Date.parse(preset.customEndIso) / 1000);

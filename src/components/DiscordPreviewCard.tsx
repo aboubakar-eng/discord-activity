@@ -25,6 +25,8 @@ interface DiscordPreviewCardProps {
   isLiveActive: boolean;
   ipcConnected: boolean;
   activeStartedAt: number | null;
+  ipcConnectedAt?: number | null;
+  appStartedAt?: number | null;
   nowMs: number;
   onSelectField?: (field: EditableCardField) => void;
   onChangePartyEmoji?: (emoji: string) => void;
@@ -36,6 +38,8 @@ export function DiscordPreviewCard({
   isLiveActive,
   ipcConnected,
   activeStartedAt,
+  ipcConnectedAt = null,
+  appStartedAt = null,
   nowMs,
   onSelectField,
   onChangePartyEmoji,
@@ -48,8 +52,8 @@ export function DiscordPreviewCard({
   const headerLabel = typeMeta.cardHeader;
 
   const duration = useMemo(
-    () => computeActiveDuration(preset, activeStartedAt, nowMs),
-    [preset, activeStartedAt, nowMs],
+    () => computeActiveDuration(preset, activeStartedAt, nowMs, ipcConnectedAt, appStartedAt),
+    [preset, activeStartedAt, nowMs, ipcConnectedAt, appStartedAt],
   );
 
   const displayName = user?.globalName || 'حسابك في ديسكورد';

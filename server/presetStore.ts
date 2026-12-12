@@ -214,6 +214,9 @@ export function sanitizePresetInput(input: unknown, existingId?: string): Activi
   const timestampMode: TimestampMode =
     rawMode === 'now' ||
     rawMode === 'cumulative' ||
+    rawMode === 'since_connection' ||
+    rawMode === 'since_app_start' ||
+    rawMode === 'local_time' ||
     rawMode === 'custom_start' ||
     rawMode === 'countdown' ||
     rawMode === 'none'
@@ -252,7 +255,7 @@ export function sanitizePresetInput(input: unknown, existingId?: string): Activi
     id: existingId || `preset-${crypto.randomBytes(6).toString('hex')}`,
     presetName: clampString(data['presetName'], 64, 'نشاط جديد'),
     applicationId,
-    appName: clampString(data['appName'], 64, 'Discord Activity'),
+    appName: clampString(data['appName'], 128),
     activityType,
     statusDisplayType,
     customHeader: clampString(data['customHeader'], 32),
@@ -264,6 +267,7 @@ export function sanitizePresetInput(input: unknown, existingId?: string): Activi
     accumulatedSeconds,
     customStartIso: clampString(data['customStartIso'], 40),
     customEndIso: clampString(data['customEndIso'], 40),
+    customEndEnabled: Boolean(data['customEndEnabled']),
     largeImage: sanitizeImageOrAssetKey(data['largeImage']),
     largeText: clampString(data['largeText'], 128),
     largeUrl: sanitizeHttpUrl(data['largeUrl']),

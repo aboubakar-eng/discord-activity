@@ -1113,6 +1113,43 @@ function readLocalBuildMeta() {
   return {};
 }
 
+function getManagedInstallDir() {
+  const localAppData = process.env.LOCALAPPDATA || app.getPath('userData');
+  const dir = path.join(localAppData, 'PresenceStudio');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function isPathInsideDir(filePath, dirPath) {
+  try {
+    const resolvedFile = path.resolve(filePath).toLowerCase();
+    const resolvedDir = path.resolve(dirPath).toLowerCase();
+    return resolvedFile === resolvedDir || resolvedFile.startsWith(resolvedDir + path.sep);
+  } catch {
+    return false;
+  }
+}
+
+function isValidWindowsExe(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return false;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size < 5 * 1024 * 1024 || stat.size > 350 * 1024 * 1024) {
+      return false;
+    }
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const header = Buffer.alloc(2);
+      const bytesRead = fs.readSync(fd, header, 0, 2, 0);
+      return bytesRead === 2 && header[0] === 0x4d && header[1] === 0x5a;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 function getPortableExeTarget() {
   const portable = process.env.PORTABLE_EXECUTABLE_FILE;
   if (portable && typeof portable === 'string' && fs.existsSync(portable)) {
@@ -1155,38 +1192,186 @@ function getPersistentShortcutIconPath() {
   }
 }
 
-function ensureWindowsDesktopShortcut() {
-  if (process.platform !== 'win32') return;
-  const targetExe = getPortableExeTarget();
-  if (!targetExe) return;
+function writeSingleWindowsShortcut(shortcutPath, targetExe, iconIcoPath) {
   try {
-    const state = readUpdaterState();
-    const desktopDir = app.getPath('desktop');
-    const shortcutPath = path.join(desktopDir, 'Presence Studio.lnk');
-    const iconIcoPath = getPersistentShortcutIconPath() || targetExe;
-    if (
-      state.desktopShortcutTarget === targetExe &&
-      state.desktopShortcutIcon === iconIcoPath &&
-      fs.existsSync(shortcutPath)
-    ) {
-      return;
+    if (fs.existsSync(shortcutPath)) {
+      try {
+        const existing = shell.readShortcutLink(shortcutPath);
+        const sameTarget =
+          existing &&
+          typeof existing.target === 'string' &&
+          path.resolve(existing.target).toLowerCase() === path.resolve(targetExe).toLowerCase();
+        const sameIcon =
+          existing &&
+          typeof existing.icon === 'string' &&
+          path.resolve(existing.icon).toLowerCase() === path.resolve(iconIcoPath).toLowerCase();
+        if (sameTarget && sameIcon) {
+          return true;
+        }
+      } catch {
+        // Unreadable .lnk — rewrite it
+      }
     }
-    const ok = shell.writeShortcutLink(shortcutPath, 'create', {
+
+    const opts = {
       target: targetExe,
       cwd: path.dirname(targetExe),
       description: 'Presence Studio — استوديو نشاط ديسكورد',
       icon: iconIcoPath,
       iconIndex: 0,
-    });
-    if (ok) {
+    };
+    let ok = shell.writeShortcutLink(shortcutPath, 'create', opts);
+    if (!ok && fs.existsSync(shortcutPath)) {
+      try {
+        fs.unlinkSync(shortcutPath);
+        ok = shell.writeShortcutLink(shortcutPath, 'create', opts);
+      } catch {
+        // Ignore deletion failure
+      }
+    }
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function updateAllWindowsShortcuts(targetExe) {
+  if (process.platform !== 'win32' || !targetExe) return false;
+  try {
+    const iconIcoPath = getPersistentShortcutIconPath() || targetExe;
+    const seen = new Set();
+    const primaryDesktop = app.getPath('desktop');
+    const shortcutCandidates = [
+      { linkPath: path.join(primaryDesktop, 'Presence Studio.lnk'), createIfMissing: true },
+    ];
+
+    if (process.env.USERPROFILE) {
+      shortcutCandidates.push({
+        linkPath: path.join(process.env.USERPROFILE, 'Desktop', 'Presence Studio.lnk'),
+        createIfMissing: false,
+      });
+    }
+    if (process.env.OneDrive) {
+      shortcutCandidates.push({
+        linkPath: path.join(process.env.OneDrive, 'Desktop', 'Presence Studio.lnk'),
+        createIfMissing: false,
+      });
+    }
+    if (process.env.APPDATA) {
+      shortcutCandidates.push({
+        linkPath: path.join(
+          process.env.APPDATA,
+          'Microsoft',
+          'Windows',
+          'Start Menu',
+          'Programs',
+          'Presence Studio.lnk',
+        ),
+        createIfMissing: false,
+      });
+    }
+
+    let anyUpdated = false;
+    for (const candidate of shortcutCandidates) {
+      const key = path.resolve(candidate.linkPath).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!candidate.createIfMissing && !fs.existsSync(candidate.linkPath)) continue;
+      if (writeSingleWindowsShortcut(candidate.linkPath, targetExe, iconIcoPath)) {
+        anyUpdated = true;
+      }
+    }
+
+    // Keep Windows auto-launch login item pointed at the updated executable too
+    try {
+      const loginSettings = app.getLoginItemSettings();
+      if (loginSettings && loginSettings.openAtLogin) {
+        app.setLoginItemSettings({ openAtLogin: true, path: targetExe });
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    if (anyUpdated) {
       writeUpdaterState({
         desktopShortcutTarget: targetExe,
         desktopShortcutIcon: iconIcoPath,
       });
     }
+    return anyUpdated;
   } catch {
-    // Non-fatal if Desktop is restricted
+    return false;
   }
+}
+
+function cleanupOldManagedBuilds(activeExe) {
+  if (process.platform !== 'win32') return;
+  try {
+    const managedDir = getManagedInstallDir();
+    const activeResolved = activeExe ? path.resolve(activeExe).toLowerCase() : '';
+    const entries = fs.readdirSync(managedDir);
+    for (const name of entries) {
+      if (!/^Presence-Studio-.*\.(exe|part-[a-f0-9]+)$/i.test(name)) continue;
+      const fullPath = path.join(managedDir, name);
+      if (activeResolved && path.resolve(fullPath).toLowerCase() === activeResolved) continue;
+      try {
+        fs.unlinkSync(fullPath);
+      } catch {
+        // Still locked by a previous process — will be cleaned up on next launch
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+  try {
+    const tmpDir = os.tmpdir();
+    const now = Date.now();
+    for (const name of fs.readdirSync(tmpDir)) {
+      if (!/^Presence-Studio-update-[a-f0-9]+\.exe$/i.test(name)) continue;
+      const fullPath = path.join(tmpDir, name);
+      if (activeExe && path.resolve(fullPath).toLowerCase() === path.resolve(activeExe).toLowerCase()) continue;
+      try {
+        const stat = fs.statSync(fullPath);
+        if (now - stat.mtimeMs > 2 * 60 * 1000) {
+          fs.unlinkSync(fullPath);
+        }
+      } catch {
+        // Ignore locked temp file
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
+function ensureWindowsDesktopShortcut() {
+  if (process.platform !== 'win32') return;
+  let targetExe = getPortableExeTarget();
+  if (!targetExe) return;
+
+  // Never point the permanent Desktop shortcut at an ephemeral %TEMP% fallback EXE;
+  // copy it into %LOCALAPPDATA%\PresenceStudio first so Windows cannot delete it.
+  if (isPathInsideDir(targetExe, os.tmpdir()) && isValidWindowsExe(targetExe)) {
+    try {
+      const localMeta = readLocalBuildMeta();
+      const shortTag =
+        typeof localMeta.commit === 'string' && localMeta.commit.trim()
+          ? localMeta.commit.trim().slice(0, 7)
+          : 'current';
+      const permanentExe = path.join(getManagedInstallDir(), `Presence-Studio-${shortTag}.exe`);
+      if (!isValidWindowsExe(permanentExe)) {
+        fs.copyFileSync(targetExe, permanentExe);
+      }
+      if (isValidWindowsExe(permanentExe)) {
+        targetExe = permanentExe;
+      }
+    } catch {
+      // Fall back to current targetExe if copy fails
+    }
+  }
+
+  updateAllWindowsShortcuts(targetExe);
+  cleanupOldManagedBuilds(targetExe);
 }
 
 function getWindowsPowerShellPath() {
@@ -1468,7 +1653,9 @@ async function applyDesktopUpdate(options = {}) {
 
     const targetExe = getPortableExeTarget();
 
-    // Case A: Packaged Portable EXE — stream download new Presence-Studio.exe, swap on exit, and relaunch!
+    // Case A: Packaged Portable EXE — install into a versioned file in %LOCALAPPDATA%\PresenceStudio,
+    // retarget all Windows shortcuts immediately (zero file-lock conflict!), relaunch right away,
+    // and sync/clean old copies quietly in the background.
     if (targetExe) {
       const exeAsset = release.assets.find(
         (a) =>
@@ -1482,106 +1669,142 @@ async function applyDesktopUpdate(options = {}) {
         throw new Error('لم يتم العثور على ملف Presence-Studio.exe في آخر إصدار.');
       }
 
-      emit({ label: releaseLabel, status: 'جاري تحميل النسخة الجديدة...', percent: 6 });
+      const tmpId = crypto.randomBytes(6).toString('hex');
+      const versionTag = (shortSha || tmpId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const managedDir = getManagedInstallDir();
+      const managedExe = path.join(managedDir, `Presence-Studio-${versionTag}.exe`);
+      const sameAsRunning = path.resolve(managedExe).toLowerCase() === path.resolve(targetExe).toLowerCase();
 
-      const buf = await downloadBufferWithProgress(
-        exeAsset.browser_download_url,
-        350 * 1024 * 1024,
-        180000,
-        ({ percent, loadedBytes, totalBytes }) => {
-          emit({
-            label: releaseLabel,
-            status: 'جاري تحميل التحديث...',
-            percent: Math.max(6, Math.min(96, percent)),
-            detail:
-              totalBytes > 0
-                ? `${formatMb(loadedBytes)} / ${formatMb(totalBytes)} MB`
-                : `${formatMb(loadedBytes)} MB`,
-          });
-        },
-        signal,
-      );
+      // If this exact version was ALREADY downloaded earlier (e.g., user clicked an old copy in Downloads),
+      // skip re-downloading 90+ MB and switch directly to the installed version!
+      const alreadyStaged = Boolean(shortSha) && !sameAsRunning && isValidWindowsExe(managedExe);
 
-      // Verify valid Windows PE binary (MZ magic bytes) and realistic file size
-      if (buf.length < 5 * 1024 * 1024 || buf.length > 350 * 1024 * 1024 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
-        throw new Error('الملف المحمّل غير مكتمل أو تالف، أعد المحاولة.');
+      if (!alreadyStaged) {
+        emit({ label: releaseLabel, status: 'جاري تحميل النسخة الجديدة...', percent: 6 });
+
+        const buf = await downloadBufferWithProgress(
+          exeAsset.browser_download_url,
+          350 * 1024 * 1024,
+          180000,
+          ({ percent, loadedBytes, totalBytes }) => {
+            emit({
+              label: releaseLabel,
+              status: 'جاري تحميل التحديث...',
+              percent: Math.max(6, Math.min(96, percent)),
+              detail:
+                totalBytes > 0
+                  ? `${formatMb(loadedBytes)} / ${formatMb(totalBytes)} MB`
+                  : `${formatMb(loadedBytes)} MB`,
+            });
+          },
+          signal,
+        );
+
+        // Verify valid Windows PE binary (MZ magic bytes) and realistic file size
+        if (buf.length < 5 * 1024 * 1024 || buf.length > 350 * 1024 * 1024 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+          throw new Error('الملف المحمّل غير مكتمل أو تالف، أعد المحاولة.');
+        }
+
+        const partFile = path.join(managedDir, `Presence-Studio-${versionTag}.part-${tmpId}`);
+        fs.writeFileSync(partFile, buf);
+        try {
+          if (fs.existsSync(managedExe)) {
+            fs.unlinkSync(managedExe);
+          }
+          fs.renameSync(partFile, managedExe);
+        } catch {
+          fs.copyFileSync(partFile, managedExe);
+          try {
+            fs.unlinkSync(partFile);
+          } catch {}
+        }
       }
 
       emit({
         label: releaseLabel,
-        status: 'جاري تثبيت التحديث وإعادة التشغيل...',
+        status: alreadyStaged
+          ? 'النسخة الجديدة جاهزة، جاري تشغيلها الآن...'
+          : 'جاري تثبيت التحديث وإعادة التشغيل...',
         percent: 100,
         detail: 'سيُعاد فتح البرنامج تلقائياً الآن',
         installing: true,
       });
 
-      const tmpId = crypto.randomBytes(6).toString('hex');
-      const stagedExe = path.join(os.tmpdir(), `Presence-Studio-update-${tmpId}.exe`);
+      // Immediately retarget Desktop / Start Menu / Auto-launch shortcuts BEFORE exiting
+      // so clicking the shortcut always opens the brand-new version immediately.
+      updateAllWindowsShortcuts(managedExe);
+
       const helperScript = path.join(os.tmpdir(), `presence-studio-apply-${tmpId}.ps1`);
       const logFile = path.join(app.getPath('userData'), 'last-update.log');
-      fs.writeFileSync(stagedExe, buf);
 
       const psScript = [
         '$ErrorActionPreference = "SilentlyContinue"',
         '$oldPid = [int]$env:PS_OLD_PID',
-        '$src = $env:PS_SRC_EXE',
-        '$dst = $env:PS_DST_EXE',
+        '$newExe = $env:PS_NEW_EXE',
+        '$oldExe = $env:PS_OLD_EXE',
+        '$managedDir = $env:PS_MANAGED_DIR',
         '$log = $env:PS_LOG_FILE',
         'function Write-Log([string]$msg) {',
         '  if ($log) {',
         '    try { Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format "s") + "] " + $msg) -Encoding UTF8 } catch {}',
         '  }',
         '}',
-        'if ($log) { try { Set-Content -LiteralPath $log -Value ("[" + (Get-Date -Format "s") + "] Updater started") -Encoding UTF8 } catch {} }',
+        'if ($log) { try { Set-Content -LiteralPath $log -Value ("[" + (Get-Date -Format "s") + "] Updater started -> " + $newExe) -Encoding UTF8 } catch {} }',
         'if ($oldPid -gt 0) {',
-        '  try { Wait-Process -Id $oldPid -Timeout 15 -ErrorAction SilentlyContinue } catch {}',
+        '  try { Wait-Process -Id $oldPid -Timeout 12 -ErrorAction SilentlyContinue } catch {}',
         '}',
-        'Start-Sleep -Milliseconds 1500',
-        '$expectedLen = (Get-Item -LiteralPath $src).Length',
-        '$replaced = $false',
-        'for ($i = 0; $i -lt 60; $i++) {',
-        '  try {',
-        '    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
-        '    $dstLen = (Get-Item -LiteralPath $dst -ErrorAction Stop).Length',
-        '    if ($dstLen -eq $expectedLen) {',
-        '      $replaced = $true',
-        '      Write-Log "Replaced target EXE successfully on attempt $($i + 1)"',
-        '      break',
-        '    }',
-        '  } catch {',
-        '    Start-Sleep -Milliseconds 750',
-        '  }',
-        '}',
-        'if ($replaced) {',
-        '  try { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue } catch {}',
-        '  try { Unblock-File -LiteralPath $dst -ErrorAction SilentlyContinue } catch {}',
-        '} else {',
-        '  Write-Log "Could not overwrite target EXE after retries; falling back to staged EXE"',
-        '  try { Unblock-File -LiteralPath $src -ErrorAction SilentlyContinue } catch {}',
-        '}',
-        '$launchExe = if ($replaced -and (Test-Path -LiteralPath $dst)) { $dst } elseif (Test-Path -LiteralPath $src) { $src } else { "" }',
-        'if ($launchExe) {',
-        '  $launchDir = Split-Path -Parent $launchExe',
+        'Start-Sleep -Milliseconds 450',
+        'if ($newExe -and (Test-Path -LiteralPath $newExe)) {',
+        '  try { Unblock-File -LiteralPath $newExe -ErrorAction SilentlyContinue } catch {}',
+        '  $newDir = Split-Path -Parent $newExe',
         '  Remove-Item Env:PORTABLE_EXECUTABLE_* -ErrorAction SilentlyContinue',
-        '  Remove-Item Env:PS_OLD_PID, Env:PS_SRC_EXE, Env:PS_DST_EXE, Env:PS_LOG_FILE -ErrorAction SilentlyContinue',
-        '  Start-Sleep -Milliseconds 700',
+        '  Remove-Item Env:PS_OLD_PID, Env:PS_NEW_EXE, Env:PS_OLD_EXE, Env:PS_MANAGED_DIR, Env:PS_LOG_FILE -ErrorAction SilentlyContinue',
         '  try {',
-        '    Start-Process -FilePath $launchExe -WorkingDirectory $launchDir -WindowStyle Normal -ErrorAction Stop',
-        '    Write-Log "Relaunched via Start-Process: $launchExe"',
+        '    Start-Process -FilePath $newExe -WorkingDirectory $newDir -WindowStyle Normal -ErrorAction Stop',
+        '    Write-Log "Relaunched managed EXE immediately: $newExe"',
         '  } catch {',
         '    Write-Log "Start-Process failed, trying explorer.exe fallback"',
-        '    try { Start-Process -FilePath "explorer.exe" -ArgumentList @($launchExe) } catch {}',
+        '    try { Start-Process -FilePath "explorer.exe" -ArgumentList @($newExe) } catch {}',
+        '  }',
+        '}',
+        '# Background best-effort sync of the original EXE (e.g., in Downloads) after NSIS wrapper exits',
+        'if ($oldExe -and $newExe -and (Test-Path -LiteralPath $newExe) -and (Test-Path -LiteralPath $oldExe)) {',
+        '  $oldNorm = [System.IO.Path]::GetFullPath($oldExe).ToLowerInvariant()',
+        '  $newNorm = [System.IO.Path]::GetFullPath($newExe).ToLowerInvariant()',
+        '  $dirNorm = [System.IO.Path]::GetFullPath($managedDir).ToLowerInvariant()',
+        '  if ($oldNorm -ne $newNorm -and -not $oldNorm.StartsWith($dirNorm + "\\")) {',
+        '    Start-Sleep -Seconds 3',
+        '    for ($i = 0; $i -lt 12; $i++) {',
+        '      try {',
+        '        Copy-Item -LiteralPath $newExe -Destination $oldExe -Force -ErrorAction Stop',
+        '        try { Unblock-File -LiteralPath $oldExe -ErrorAction SilentlyContinue } catch {}',
+        '        Write-Log "Synced original EXE on attempt $($i + 1): $oldExe"',
+        '        break',
+        '      } catch {',
+        '        Start-Sleep -Seconds 1',
+        '      }',
+        '    }',
+        '  }',
+        '}',
+        '# Clean up older versioned binaries inside %LOCALAPPDATA%\\PresenceStudio',
+        'if ($managedDir -and (Test-Path -LiteralPath $managedDir)) {',
+        '  $newNorm = if ($newExe) { [System.IO.Path]::GetFullPath($newExe).ToLowerInvariant() } else { "" }',
+        '  Get-ChildItem -LiteralPath $managedDir -Filter "Presence-Studio-*.exe" -File | ForEach-Object {',
+        '    if ($_.FullName.ToLowerInvariant() -ne $newNorm) {',
+        '      try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } catch {}',
+        '    }',
         '  }',
         '}',
         'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
       ].join('\r\n');
       fs.writeFileSync(helperScript, psScript, 'utf8');
 
-      // Record installed release state and flush timer before exiting
+      // Record installed release state and flush Discord presence before exiting
       writeUpdaterState({
         installedAssetId: String(exeAsset.id || ''),
         installedUpdatedAt: String(exeAsset.updated_at || ''),
         installedCommit: remoteCommit,
+        managedExe,
         updatedAt: new Date().toISOString(),
       });
       ipcBridge.clear();
@@ -1597,8 +1820,9 @@ async function applyDesktopUpdate(options = {}) {
           shell: false,
           env: buildCleanUpdateEnv({
             PS_OLD_PID: String(process.pid),
-            PS_SRC_EXE: stagedExe,
-            PS_DST_EXE: targetExe,
+            PS_NEW_EXE: managedExe,
+            PS_OLD_EXE: targetExe,
+            PS_MANAGED_DIR: managedDir,
             PS_LOG_FILE: logFile,
           }),
         },
@@ -1945,7 +2169,11 @@ ipcMain.handle('desktop:get-auto-launch', () => {
 });
 
 ipcMain.handle('desktop:set-auto-launch', (_e, enabled) => {
-  app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+  const targetExe = getPortableExeTarget();
+  app.setLoginItemSettings({
+    openAtLogin: Boolean(enabled),
+    ...(targetExe ? { path: targetExe } : {}),
+  });
   return app.getLoginItemSettings().openAtLogin;
 });
 

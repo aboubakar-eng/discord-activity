@@ -307,6 +307,121 @@ export default function App() {
     }
   };
 
+  const handleExportPresets = (singlePreset?: ActivityPreset) => {
+    const sourceList = singlePreset ? [singlePreset] : presets;
+    if (sourceList.length === 0) {
+      showToast('info', 'لا توجد قوالب لتصديرها.');
+      return;
+    }
+
+    // Preserve up-to-the-second elapsed time for a currently running cumulative preset
+    const exportedList = sourceList.map((p) => {
+      if (
+        p.id === rpcStatus.activePresetId &&
+        p.timestampMode === 'cumulative' &&
+        rpcStatus.activeStartedAt !== null
+      ) {
+        const deltaSec = Math.max(0, Math.floor((Date.now() - rpcStatus.activeStartedAt) / 1000));
+        return { ...p, accumulatedSeconds: Math.max(0, p.accumulatedSeconds || 0) + deltaSec };
+      }
+      return p;
+    });
+
+    const payload = {
+      app: 'Presence Studio',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      presets: exportedList,
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const safeSlug = singlePreset
+      ? singlePreset.presetName
+          .trim()
+          .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32) || 'preset'
+      : 'all';
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `presence-studio-${safeSlug}-${dateStamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+
+    showToast(
+      'success',
+      singlePreset
+        ? `تم تحميل نسخة من قالب «${singlePreset.presetName}».`
+        : `تم تحميل نسخة احتياطية من ${exportedList.length} قوالب بنجاح.`,
+    );
+  };
+
+  const handleImportPresets = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('error', 'حجم الملف كبير جداً (الحد الأقصى 2 ميغابايت).');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+
+      let rawItems: unknown[] = [];
+      if (Array.isArray(parsed)) {
+        rawItems = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj['presets'])) {
+          rawItems = obj['presets'];
+        } else if (typeof obj['presetName'] === 'string' || typeof obj['appName'] === 'string') {
+          rawItems = [obj];
+        }
+      }
+
+      if (rawItems.length === 0) {
+        showToast('error', 'الملف لا يحتوي على قوالب صالحة.');
+        return;
+      }
+
+      const resp = await fetch('/api/presets/import', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ presets: rawItems, mode: 'merge' }),
+      });
+
+      const data = (await resp.json()) as {
+        presets?: ActivityPreset[];
+        importedCount?: number;
+        error?: string;
+      };
+      if (!resp.ok || !Array.isArray(data.presets)) {
+        throw new Error(data.error || 'تعذّر استيراد الملف.');
+      }
+
+      setPresets(data.presets);
+      if (data.presets.length > 0) {
+        setDraft((prev) => data.presets!.find((p) => p.id === prev.id) ?? data.presets![0]);
+      }
+      showToast('success', `تم استيراد ${data.importedCount ?? rawItems.length} قالب بنجاح.`);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof SyntaxError
+          ? 'صيغة الملف غير صالحة (يجب اختيار ملف نسخة احتياطية JSON).'
+          : err instanceof Error
+            ? err.message
+            : 'تعذّر استيراد القوالب.',
+      );
+    }
+  };
+
   const handleConnectIpc = async (applicationId: string): Promise<RpcStatusResponse | null> => {
     try {
       const resp = await fetch('/api/rpc/connect', {
@@ -636,6 +751,8 @@ export default function App() {
               setDraft(createBlankPreset(authStatus.defaultApplicationId));
               setActiveTab('editor');
             }}
+            onExportPresets={handleExportPresets}
+            onImportPresets={handleImportPresets}
           />
         )}
       </main>

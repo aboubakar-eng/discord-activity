@@ -719,6 +719,127 @@ function startEmbeddedServer(distDir) {
         return;
       }
 
+      if (pathname === '/api/presets/import' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const rawList = Array.isArray(body && body.presets) ? body.presets : [];
+        if (rawList.length === 0) {
+          sendJson(res, 400, { error: 'الملف لا يحتوي على قوالب صالحة للاستيراد.' });
+          return;
+        }
+        const safeStr = (val, max, fb = '') =>
+          typeof val === 'string' ? val.trim().slice(0, max) : fb;
+        const safeHttp = (val) => {
+          if (typeof val !== 'string') return '';
+          const t = val.trim().slice(0, 512);
+          try {
+            const u = new URL(t);
+            return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : '';
+          } catch {
+            return '';
+          }
+        };
+        const safeImg = (val) => {
+          if (typeof val !== 'string') return '';
+          const t = val.trim().slice(0, 512);
+          if (!t) return '';
+          if (t.startsWith('/src/assets/images/') && !t.includes('..')) return t;
+          if (/^\/api\/uploads\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(t)) return t;
+          if (/^https?:\/\//i.test(t)) return safeHttp(t);
+          if (/^[a-zA-Z0-9_-]{1,64}$/.test(t)) return t;
+          return '';
+        };
+        const validModes = new Set([
+          'now',
+          'cumulative',
+          'since_connection',
+          'since_app_start',
+          'local_time',
+          'custom_start',
+          'countdown',
+          'none',
+        ]);
+        const seenIds = new Set();
+        const sanitized = [];
+        for (const item of rawList.slice(0, 60)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+          const id =
+            /^[a-zA-Z0-9_-]{4,64}$/.test(rawId) && !seenIds.has(rawId)
+              ? rawId
+              : `preset-${crypto.randomBytes(6).toString('hex')}`;
+          seenIds.add(id);
+          const rawType = Number(item.activityType);
+          const activityType =
+            rawType === 0 || rawType === 2 || rawType === 3 || rawType === 5 ? rawType : 0;
+          const statusDisplayType =
+            item.statusDisplayType === 0 || item.statusDisplayType === 1 || item.statusDisplayType === 2
+              ? item.statusDisplayType
+              : 2;
+          const timestampMode = validModes.has(String(item.timestampMode))
+            ? String(item.timestampMode)
+            : 'now';
+          const rawAccum = Number(item.accumulatedSeconds);
+          const accumulatedSeconds =
+            Number.isFinite(rawAccum) && rawAccum > 0
+              ? Math.min(3153600000, Math.floor(rawAccum))
+              : 0;
+          const partyMax = Math.max(1, Math.min(999, Math.floor(Number(item.partyMax) || 4)));
+          const partySize = Math.max(1, Math.min(partyMax, Math.floor(Number(item.partySize) || 1)));
+          const appIdRaw = safeStr(item.applicationId, 24);
+          const buttons = (Array.isArray(item.buttons) ? item.buttons : [])
+            .slice(0, 2)
+            .map((b) => ({
+              label: safeStr(b && b.label, 32),
+              url: safeHttp(b && b.url),
+            }))
+            .filter((b) => b.label.length > 0 || b.url.length > 0);
+          sanitized.push({
+            id,
+            presetName: safeStr(item.presetName, 64, 'نشاط جديد'),
+            applicationId: /^\d{17,20}$/.test(appIdRaw) ? appIdRaw : '',
+            appName: safeStr(item.appName, 128),
+            activityType,
+            statusDisplayType,
+            customHeader: safeStr(item.customHeader, 32),
+            details: safeStr(item.details, 128),
+            detailsUrl: safeHttp(item.detailsUrl),
+            state: safeStr(item.state, 128),
+            stateUrl: safeHttp(item.stateUrl),
+            timestampMode,
+            accumulatedSeconds,
+            customStartIso: safeStr(item.customStartIso, 40),
+            customEndIso: safeStr(item.customEndIso, 40),
+            customEndEnabled: Boolean(item.customEndEnabled),
+            largeImage: safeImg(item.largeImage),
+            largeText: safeStr(item.largeText, 128),
+            largeUrl: safeHttp(item.largeUrl),
+            smallImage: safeImg(item.smallImage),
+            smallText: safeStr(item.smallText, 128),
+            smallUrl: safeHttp(item.smallUrl),
+            partyEnabled: Boolean(item.partyEnabled),
+            partyEmoji: safeStr(item.partyEmoji, 8),
+            partySize,
+            partyMax,
+            buttons,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        if (sanitized.length === 0) {
+          sendJson(res, 400, { error: 'لم يتم العثور على قوالب صالحة داخل الملف.' });
+          return;
+        }
+        const existing = body && body.mode === 'replace' ? [] : loadPresets();
+        const byId = new Map();
+        for (const p of sanitized) byId.set(p.id, p);
+        for (const p of existing) {
+          if (!byId.has(p.id)) byId.set(p.id, p);
+        }
+        const nextList = Array.from(byId.values()).slice(0, 60);
+        savePresets(nextList);
+        sendJson(res, 200, { presets: nextList, importedCount: sanitized.length });
+        return;
+      }
+
       if (pathname.startsWith('/api/presets/') && req.method === 'PUT') {
         const id = decodeURIComponent(pathname.slice('/api/presets/'.length));
         const body = await readJsonBody(req);

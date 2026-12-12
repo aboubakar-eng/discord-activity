@@ -356,3 +356,47 @@ export function addPresetAccumulatedSeconds(
   writeStore(store);
   return updated;
 }
+
+export function importUserPresets(
+  ownerKey: string,
+  rawItems: unknown[],
+  mode: 'merge' | 'replace' = 'merge',
+): { presets: ActivityPreset[]; importedCount: number } {
+  const store = readStore();
+  const existing = mode === 'replace' ? [] : [...(store.users[ownerKey] ?? listUserPresets(ownerKey))];
+  const seenIds = new Set<string>();
+  const sanitized: ActivityPreset[] = [];
+
+  for (const item of rawItems.slice(0, 60)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const rawId = typeof obj['id'] === 'string' ? obj['id'].trim() : '';
+    const safeId =
+      /^[a-zA-Z0-9_-]{4,64}$/.test(rawId) && !seenIds.has(rawId)
+        ? rawId
+        : `preset-${crypto.randomBytes(6).toString('hex')}`;
+    seenIds.add(safeId);
+    sanitized.push(sanitizePresetInput(obj, safeId));
+  }
+
+  if (sanitized.length === 0) {
+    return { presets: existing, importedCount: 0 };
+  }
+
+  const byId = new Map<string, ActivityPreset>();
+  // Imported items come first (and update matching IDs when merging)
+  for (const p of sanitized) {
+    byId.set(p.id, p);
+  }
+  for (const p of existing) {
+    if (!byId.has(p.id)) {
+      byId.set(p.id, p);
+    }
+  }
+
+  const nextList = Array.from(byId.values()).slice(0, 60);
+  store.users[ownerKey] = nextList;
+  writeStore(store);
+  return { presets: nextList, importedCount: sanitized.length };
+}
+

@@ -20,6 +20,7 @@ import {
 import {
   createUserPreset,
   deleteUserPreset,
+  importUserPresets,
   listUserPresets,
   sanitizePresetInput,
   updateUserPreset,
@@ -334,6 +335,24 @@ app.post('/api/presets', (req, res) => {
   const ownerKey = getOwnerKey(req);
   const created = createUserPreset(ownerKey, req.body);
   res.status(201).json({ preset: created });
+});
+
+app.post('/api/presets/import', (req, res) => {
+  if (!requireAllowedOrigin(req, res)) return;
+  const ownerKey = getOwnerKey(req);
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const rawList = Array.isArray(body['presets']) ? body['presets'] : [];
+  if (rawList.length === 0) {
+    res.status(400).json({ error: 'الملف لا يحتوي على قوالب صالحة للاستيراد.' });
+    return;
+  }
+  const mode = body['mode'] === 'replace' ? 'replace' : 'merge';
+  const result = importUserPresets(ownerKey, rawList, mode);
+  if (result.importedCount === 0) {
+    res.status(400).json({ error: 'لم يتم العثور على قوالب صالحة داخل الملف.' });
+    return;
+  }
+  res.json(result);
 });
 
 app.put('/api/presets/:id', (req, res) => {

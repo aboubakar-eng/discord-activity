@@ -63,14 +63,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          Copy-Item -Path "electron/build-meta.json" -Destination "release/latest-version.json" -Force
           $shortSha = "${{ github.sha }}".Substring(0, 7)
           $notes = "Automatic Windows desktop build from main branch.`nbuild-commit: ${{ github.sha }}`nshort-sha: $shortSha"
           $exists = $true
           gh release view latest 2>$null
           if ($LASTEXITCODE -ne 0) { $exists = $false }
           if ($exists) {
-            gh release upload latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --clobber
+            gh release upload latest release/Presence-Studio.exe release/Presence-Studio-Update.zip release/latest-version.json --clobber
             gh release edit latest --title "Presence Studio ($shortSha)" --notes $notes
           } else {
-            gh release create latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --title "Presence Studio ($shortSha)" --notes $notes
+            gh release create latest release/Presence-Studio.exe release/Presence-Studio-Update.zip release/latest-version.json --title "Presence Studio ($shortSha)" --notes $notes
           }

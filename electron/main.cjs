@@ -1091,7 +1091,8 @@ function readLocalBuildMeta() {
   try {
     const metaPath = path.join(__dirname, 'build-meta.json');
     if (fs.existsSync(metaPath)) {
-      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const raw = fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') return parsed;
     }
   } catch {
@@ -1155,6 +1156,49 @@ function buildCleanUpdateEnv(extraVars) {
 
 async function fetchLatestGithubRelease(timeoutMs = 8000) {
   const headers = {
+    Accept: 'application/json',
+    'User-Agent': 'Presence-Studio-Updater',
+    'Cache-Control': 'no-cache',
+  };
+
+  // 1. Rate-limit-free CDN manifest published right next to Presence-Studio.exe
+  try {
+    const manifestUrl = `${ALLOWED_RELEASE_PREFIX}latest/latest-version.json?t=${Date.now()}`;
+    const resp = await fetchWithTimeout(manifestUrl, { headers }, timeoutMs);
+    if (resp.ok) {
+      const text = (await resp.text()).replace(/^\uFEFF/, '');
+      const meta = JSON.parse(text);
+      if (meta && typeof meta.commit === 'string' && /^[a-f0-9]{7,40}$/i.test(meta.commit.trim())) {
+        const commit = meta.commit.trim();
+        const shortSha = commit.slice(0, 7);
+        const builtAt = typeof meta.builtAt === 'string' ? meta.builtAt : '';
+        return {
+          name: `Presence Studio (${shortSha})`,
+          published_at: builtAt,
+          body: `build-commit: ${commit}\nshort-sha: ${shortSha}`,
+          assets: [
+            {
+              id: `commit-${commit}`,
+              name: 'Presence-Studio.exe',
+              updated_at: builtAt,
+              browser_download_url: `${ALLOWED_RELEASE_PREFIX}latest/Presence-Studio.exe`,
+            },
+            {
+              id: `zip-${commit}`,
+              name: 'Presence-Studio-Update.zip',
+              updated_at: builtAt,
+              browser_download_url: `${ALLOWED_RELEASE_PREFIX}latest/Presence-Studio-Update.zip`,
+            },
+          ],
+        };
+      }
+    }
+  } catch {
+    // Fall back to GitHub REST API if latest-version.json is not published yet
+  }
+
+  // 2. Fallback to GitHub REST API
+  const apiHeaders = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'Presence-Studio-Updater',
   };
@@ -1164,7 +1208,7 @@ async function fetchLatestGithubRelease(timeoutMs = 8000) {
   ];
   for (const url of endpoints) {
     try {
-      const resp = await fetchWithTimeout(url, { headers }, timeoutMs);
+      const resp = await fetchWithTimeout(url, { headers: apiHeaders }, timeoutMs);
       if (resp.ok) {
         return await resp.json();
       }
@@ -1785,6 +1829,19 @@ function openMainWindow(port) {
   mainWindow.loadURL(`http://127.0.0.1:${port}`);
 }
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.on('window-all-closed', (event) => {
   if (!isQuitting) {
     event.preventDefault();
@@ -1792,6 +1849,7 @@ app.on('window-all-closed', (event) => {
 });
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   // 1. Automatically create Windows Desktop shortcut on first run (or if .exe moved)
   ensureWindowsDesktopShortcut();
 

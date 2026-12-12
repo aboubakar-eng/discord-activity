@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CopyPlus,
   Download,
+  ExternalLink,
   Loader2,
   LogIn,
   LogOut,
@@ -685,13 +686,15 @@ export default function App() {
             >
               القوالب الجاهزة ({presets.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setDesktopModalOpen(true)}
-              className="py-1 text-[#949BA4] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            <a
+              href="https://presence-studio-gamma.vercel.app/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-1 text-[#949BA4] hover:text-white transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              تطبيق .exe
-            </button>
+              <span>الموقع الإلكتروني</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </nav>
 
           {/* Zone 3: Single Discord Account Action */}

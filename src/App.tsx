@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CopyPlus, LogIn, LogOut, Play, Plus, RefreshCw, Save, Square } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CopyPlus,
+  Download,
+  Loader2,
+  LogIn,
+  LogOut,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Square,
+  X,
+} from 'lucide-react';
 import type { ActivityPreset, DiscordUserProfile, RpcStatusResponse } from './types/presence';
 import { toDatetimeLocalValue } from './lib/presenceUtils';
 import { DiscordConnectModal } from './components/DiscordConnectModal';
@@ -16,6 +28,18 @@ interface AuthStatusPayload {
   defaultApplicationId: string;
   redirectUri: string;
   user: DiscordUserProfile | null;
+}
+
+interface UpdateCheckInfo {
+  updateAvailable: boolean;
+  canSelfUpdate: boolean;
+  isDesktopApp: boolean;
+  currentCommit: string;
+  latestCommit: string;
+  latestLabel: string;
+  publishedAt: string;
+  assetId: string | null;
+  releaseUrl: string;
 }
 
 const DEFAULT_RPC_STATUS: RpcStatusResponse = {
@@ -88,6 +112,10 @@ export default function App() {
     null,
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckInfo | null>(null);
+  const [dismissedUpdateId, setDismissedUpdateId] = useState<string | null>(null);
+  const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
+  const lastUpdateCheckRef = useRef<number>(0);
 
   const showToast = useCallback((kind: 'success' | 'info' | 'error', text: string) => {
     setToast({ kind, text });
@@ -149,6 +177,55 @@ export default function App() {
   useEffect(() => {
     loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  // Automatic update check on startup, every 5 minutes while open, and on window focus
+  const checkForUpdates = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastUpdateCheckRef.current < 90_000) return;
+    lastUpdateCheckRef.current = now;
+    try {
+      const resp = await fetch('/api/app/update-check', { credentials: 'include' });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as UpdateCheckInfo;
+      setUpdateInfo(data);
+    } catch {
+      // Offline or unreachable — stay silent
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkForUpdates(true);
+    const interval = window.setInterval(() => {
+      void checkForUpdates(true);
+    }, 5 * 60 * 1000);
+    const handleFocus = () => {
+      void checkForUpdates(false);
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [checkForUpdates]);
+
+  const handleApplyUpdate = async () => {
+    if (isApplyingUpdate) return;
+    setIsApplyingUpdate(true);
+    try {
+      const resp = await fetch('/api/app/apply-update', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = (await resp.json()) as { ok?: boolean; restarting?: boolean; error?: string };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'تعذّر تحميل التحديث.');
+      }
+      showToast('success', 'تم تحميل التحديث! سيتم إغلاق التطبيق وإعادة فتحه تلقائياً الآن...');
+    } catch (err) {
+      setIsApplyingUpdate(false);
+      showToast('error', err instanceof Error ? err.message : 'تعذّر تحميل التحديث.');
+    }
+  };
 
   const isDraftExisting = useMemo(
     () => presets.some((p) => p.id === draft.id),
@@ -476,10 +553,76 @@ export default function App() {
     );
   }
 
+  const showUpdateBanner =
+    Boolean(updateInfo?.updateAvailable) &&
+    (!updateInfo?.assetId || dismissedUpdateId !== updateInfo.assetId);
+
   return (
     <div className="min-h-screen bg-[#0E1014] text-[#F2F3F5] flex flex-col">
+      {/* Top Auto-Update Notification Banner */}
+      {showUpdateBanner && updateInfo && (
+        <div
+          role="region"
+          aria-label="إشعار تحديث جديد"
+          className="bg-[#1B2142] border-b border-[#5865F2]/40 sticky top-0 z-40"
+        >
+          <div className="max-w-[1200px] mx-auto px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="w-7 h-7 rounded-lg bg-[#5865F2]/20 border border-[#5865F2]/40 flex items-center justify-center text-[#9BA4FF] shrink-0">
+                <Download className="w-3.5 h-3.5" />
+              </span>
+              <div className="leading-snug">
+                <span className="font-semibold text-white">
+                  يتوفر تحديث جديد للبرنامج{updateInfo.latestLabel ? ` (${updateInfo.latestLabel})` : ''}!
+                </span>
+                <span className="text-[#B5BAC1] mr-1.5">
+                  اضغط للتحديث الآن وسيُغلق التطبيق ويُعاد فتحه تلقائياً مع الحفاظ على قوالبك ووقتك.
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleApplyUpdate}
+                disabled={isApplyingUpdate}
+                className="px-3.5 py-1.5 rounded-lg bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-70 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                {isApplyingUpdate ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري التحميل وإعادة التشغيل...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تحديث للنسخة الجديدة</span>
+                  </>
+                )}
+              </button>
+
+              {!isApplyingUpdate && (
+                <button
+                  type="button"
+                  onClick={() => setDismissedUpdateId(updateInfo.assetId || 'dismissed')}
+                  title="تذكيري لاحقاً"
+                  aria-label="إغلاق الإشعار"
+                  className="p-1.5 text-[#949BA4] hover:text-white hover:bg-white/[0.08] rounded-lg cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Clean 3-Zone Top Bar */}
-      <header className="h-16 border-b border-white/[0.08] bg-[#0E1014] sticky top-0 z-30">
+      <header
+        className={`h-16 border-b border-white/[0.08] bg-[#0E1014] sticky z-30 ${
+          showUpdateBanner ? 'top-[49px]' : 'top-0'
+        }`}
+      >
         <div className="max-w-[1200px] h-full mx-auto px-6 flex items-center justify-between gap-8">
           {/* Zone 1: Brand */}
           <span className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">

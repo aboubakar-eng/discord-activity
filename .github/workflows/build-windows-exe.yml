@@ -34,6 +34,16 @@ jobs:
       - name: Install Electron toolchain
         run: npm install -D --no-save --legacy-peer-deps --no-audit --no-fund electron@^33.2.1 electron-builder@^25.1.8
 
+      - name: Stamp build metadata for auto-updater
+        shell: pwsh
+        run: |
+          $meta = @{
+            commit = "${{ github.sha }}"
+            shortSha = "${{ github.sha }}".Substring(0, 7)
+            builtAt = (Get-Date).ToUniversalTime().ToString("o")
+          } | ConvertTo-Json
+          Set-Content -Path "electron/build-meta.json" -Value $meta -Encoding UTF8
+
       - name: Build Windows Portable EXE
         run: npx electron-builder --config electron-builder.json --win portable
 
@@ -53,11 +63,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $notes = "Automatic Windows desktop build from main branch.`nbuild-commit: ${{ github.sha }}`nshort-sha: $shortSha"
           $exists = $true
           gh release view latest 2>$null
           if ($LASTEXITCODE -ne 0) { $exists = $false }
           if ($exists) {
             gh release upload latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --clobber
+            gh release edit latest --title "Presence Studio ($shortSha)" --notes $notes
           } else {
-            gh release create latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --title "Presence Studio (Latest)" --notes "Automatic Windows desktop build from main branch."
+            gh release create latest release/Presence-Studio.exe release/Presence-Studio-Update.zip --title "Presence Studio ($shortSha)" --notes $notes
           }

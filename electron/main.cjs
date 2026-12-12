@@ -1,10 +1,15 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, shell, ipcMain } = require('electron');
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+
+const UPDATE_GITHUB_OWNER = 'aboubakar-eng';
+const UPDATE_GITHUB_REPO = 'discord-activity';
+const ALLOWED_RELEASE_PREFIX = `https://github.com/${UPDATE_GITHUB_OWNER}/${UPDATE_GITHUB_REPO}/releases/download/`;
 
 // ---------------------------------------------------------------------------
 // 1. Pure Node.js Discord Desktop IPC Bridge (\\?\pipe\discord-ipc-0..9)
@@ -942,6 +947,33 @@ function startEmbeddedServer(distDir) {
         return;
       }
 
+      if (pathname === '/api/app/update-check' && req.method === 'GET') {
+        const info = await checkForDesktopUpdate();
+        sendJson(res, 200, info);
+        return;
+      }
+
+      if (pathname === '/api/app/apply-update' && req.method === 'POST') {
+        try {
+          const result = await applyDesktopUpdate();
+          sendJson(res, 200, result);
+          if (result.ok && result.restarting) {
+            setTimeout(() => {
+              isQuitting = true;
+              ipcBridge.clear();
+              ipcBridge.disconnect();
+              app.quit();
+            }, 350);
+          }
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err && err.message ? err.message : 'تعذّر تحميل التحديث وإعادة التشغيل.',
+          });
+        }
+        return;
+      }
+
       if (pathname === '/api/upload-image' && req.method === 'POST') {
         try {
           const buf = await readRawBody(req, 5 * 1024 * 1024);
@@ -1010,6 +1042,363 @@ function startEmbeddedServer(distDir) {
       resolve(server.address().port);
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// 3B. Automatic GitHub Release Update Checker & 1-Click Self-Updater
+// ---------------------------------------------------------------------------
+function getUpdaterStatePath() {
+  return path.join(app.getPath('userData'), 'updater-state.json');
+}
+
+function readUpdaterState() {
+  try {
+    const file = getUpdaterStatePath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // Ignore unreadable state
+  }
+  return {};
+}
+
+function writeUpdaterState(state) {
+  try {
+    const dir = app.getPath('userData');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(getUpdaterStatePath(), JSON.stringify(state, null, 2), 'utf8');
+  } catch {
+    // Ignore write failure
+  }
+}
+
+function readLocalBuildMeta() {
+  try {
+    const metaPath = path.join(__dirname, 'build-meta.json');
+    if (fs.existsSync(metaPath)) {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // Optional metadata file
+  }
+  return {};
+}
+
+function getPortableExeTarget() {
+  const portable = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (portable && typeof portable === 'string' && fs.existsSync(portable)) {
+    return portable;
+  }
+  if (app.isPackaged && process.execPath && fs.existsSync(process.execPath)) {
+    return process.execPath;
+  }
+  return null;
+}
+
+async function fetchLatestGithubRelease() {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Presence-Studio-Updater',
+  };
+  const endpoints = [
+    `https://api.github.com/repos/${UPDATE_GITHUB_OWNER}/${UPDATE_GITHUB_REPO}/releases/tags/latest`,
+    `https://api.github.com/repos/${UPDATE_GITHUB_OWNER}/${UPDATE_GITHUB_REPO}/releases/latest`,
+  ];
+  for (const url of endpoints) {
+    try {
+      const resp = await fetchWithTimeout(url, { headers }, 8000);
+      if (resp.ok) {
+        return await resp.json();
+      }
+    } catch {
+      // Try next endpoint
+    }
+  }
+  return null;
+}
+
+async function checkForDesktopUpdate() {
+  const targetExe = getPortableExeTarget();
+  const canSelfUpdate = process.platform === 'win32';
+  const baseResult = {
+    updateAvailable: false,
+    canSelfUpdate,
+    isDesktopApp: true,
+    currentCommit: '',
+    latestCommit: '',
+    latestLabel: '',
+    publishedAt: '',
+    assetId: null,
+    releaseUrl: `https://github.com/${UPDATE_GITHUB_OWNER}/${UPDATE_GITHUB_REPO}/releases/latest`,
+  };
+
+  const release = await fetchLatestGithubRelease();
+  if (!release || !Array.isArray(release.assets)) {
+    return baseResult;
+  }
+
+  const exeAsset = release.assets.find(
+    (a) =>
+      a &&
+      typeof a.name === 'string' &&
+      a.name.toLowerCase() === 'presence-studio.exe' &&
+      typeof a.browser_download_url === 'string' &&
+      a.browser_download_url.startsWith(ALLOWED_RELEASE_PREFIX),
+  );
+  if (!exeAsset) {
+    return baseResult;
+  }
+
+  const remoteAssetId = String(exeAsset.id || '');
+  const remoteUpdatedAt = String(exeAsset.updated_at || release.published_at || '');
+  const remoteUpdatedMs = Date.parse(remoteUpdatedAt) || 0;
+  const bodyStr = typeof release.body === 'string' ? release.body : '';
+  const commitMatch = bodyStr.match(/build-commit:\s*([a-f0-9]{7,40})/i);
+  const remoteCommit = commitMatch ? commitMatch[1] : '';
+  const shortSha = remoteCommit ? remoteCommit.slice(0, 7) : '';
+
+  const localMeta = readLocalBuildMeta();
+  const localCommit = typeof localMeta.commit === 'string' ? localMeta.commit : '';
+  const state = readUpdaterState();
+
+  let updateAvailable = false;
+  if (state.installedAssetId && state.installedAssetId === remoteAssetId) {
+    updateAvailable = false;
+  } else if (remoteCommit && localCommit && remoteCommit.toLowerCase() === localCommit.toLowerCase()) {
+    updateAvailable = false;
+  } else if (remoteCommit && state.installedCommit && remoteCommit.toLowerCase() === state.installedCommit.toLowerCase()) {
+    updateAvailable = false;
+  } else if (remoteUpdatedMs > 0) {
+    let localBuiltMs = 0;
+    if (typeof localMeta.builtAt === 'string') {
+      localBuiltMs = Date.parse(localMeta.builtAt) || 0;
+    }
+    if (!localBuiltMs && targetExe) {
+      try {
+        localBuiltMs = fs.statSync(targetExe).mtimeMs || 0;
+      } catch {
+        localBuiltMs = 0;
+      }
+    }
+    if (!localBuiltMs) {
+      try {
+        localBuiltMs = fs.statSync(path.join(__dirname, 'main.cjs')).mtimeMs || 0;
+      } catch {
+        localBuiltMs = Date.now();
+      }
+    }
+    // 2-minute buffer avoids false positives right after building/updating
+    updateAvailable = remoteUpdatedMs > localBuiltMs + 120 * 1000;
+  }
+
+  return {
+    ...baseResult,
+    updateAvailable,
+    currentCommit: localCommit ? localCommit.slice(0, 7) : '',
+    latestCommit: shortSha,
+    latestLabel: shortSha ? `تحديث #${shortSha}` : release.name || 'نسخة جديدة',
+    publishedAt: remoteUpdatedAt,
+    assetId: remoteAssetId,
+  };
+}
+
+let updateInProgress = false;
+
+async function applyDesktopUpdate() {
+  if (process.platform !== 'win32') {
+    throw new Error('التحديث التلقائي متاح على نظام Windows فقط.');
+  }
+  if (updateInProgress) {
+    throw new Error('عملية التحديث قيد التنفيذ بالفعل.');
+  }
+  updateInProgress = true;
+  try {
+    const release = await fetchLatestGithubRelease();
+    if (!release || !Array.isArray(release.assets)) {
+      throw new Error('تعذّر الوصول إلى إصدارات GitHub. تأكد من اتصالك بالإنترنت.');
+    }
+
+    const bodyStr = typeof release.body === 'string' ? release.body : '';
+    const commitMatch = bodyStr.match(/build-commit:\s*([a-f0-9]{7,40})/i);
+    const remoteCommit = commitMatch ? commitMatch[1] : '';
+
+    const targetExe = getPortableExeTarget();
+
+    // Case A: Packaged Portable EXE — download new Presence-Studio.exe, swap on exit, and relaunch!
+    if (targetExe) {
+      const exeAsset = release.assets.find(
+        (a) =>
+          a &&
+          typeof a.name === 'string' &&
+          a.name.toLowerCase() === 'presence-studio.exe' &&
+          typeof a.browser_download_url === 'string' &&
+          a.browser_download_url.startsWith(ALLOWED_RELEASE_PREFIX),
+      );
+      if (!exeAsset) {
+        throw new Error('لم يتم العثور على ملف Presence-Studio.exe في آخر إصدار.');
+      }
+
+      const resp = await fetchWithTimeout(
+        exeAsset.browser_download_url,
+        { headers: { 'User-Agent': 'Presence-Studio-Updater' } },
+        180000,
+      );
+      if (!resp.ok) {
+        throw new Error(`فشل تحميل التحديث من GitHub (رمز ${resp.status}).`);
+      }
+
+      const buf = Buffer.from(await resp.arrayBuffer());
+      // Verify valid Windows PE binary (MZ magic bytes) and realistic file size
+      if (buf.length < 5 * 1024 * 1024 || buf.length > 350 * 1024 * 1024 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+        throw new Error('الملف المحمّل غير مكتمل أو تالف، أعد المحاولة.');
+      }
+
+      const tmpId = crypto.randomBytes(6).toString('hex');
+      const stagedExe = path.join(os.tmpdir(), `Presence-Studio-update-${tmpId}.exe`);
+      const helperScript = path.join(os.tmpdir(), `presence-studio-apply-${tmpId}.ps1`);
+      fs.writeFileSync(stagedExe, buf);
+
+      const psScript = [
+        '$ErrorActionPreference = "SilentlyContinue"',
+        '$oldPid = [int]$env:PS_OLD_PID',
+        '$src = $env:PS_SRC_EXE',
+        '$dst = $env:PS_DST_EXE',
+        'if ($oldPid -gt 0) { Wait-Process -Id $oldPid -Timeout 20 }',
+        'Start-Sleep -Milliseconds 1200',
+        '$replaced = $false',
+        'for ($i = 0; $i -lt 30; $i++) {',
+        '  try {',
+        '    Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
+        '    $replaced = $true',
+        '    break',
+        '  } catch {',
+        '    Start-Sleep -Milliseconds 700',
+        '  }',
+        '}',
+        'if ($replaced) {',
+        '  Start-Process -FilePath $dst',
+        '} elseif (Test-Path -LiteralPath $src) {',
+        '  Start-Process -FilePath $src',
+        '}',
+        'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force',
+      ].join('\r\n');
+      fs.writeFileSync(helperScript, psScript, 'utf8');
+
+      // Record installed release state and flush timer before exiting
+      writeUpdaterState({
+        installedAssetId: String(exeAsset.id || ''),
+        installedUpdatedAt: String(exeAsset.updated_at || ''),
+        installedCommit: remoteCommit,
+        updatedAt: new Date().toISOString(),
+      });
+      ipcBridge.clear();
+
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperScript],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          shell: false,
+          env: {
+            ...process.env,
+            PS_OLD_PID: String(process.pid),
+            PS_SRC_EXE: stagedExe,
+            PS_DST_EXE: targetExe,
+          },
+        },
+      );
+      child.unref();
+
+      return { ok: true, restarting: true };
+    }
+
+    // Case B: Unpacked folder (run-desktop.bat) — download Presence-Studio-Update.zip, extract, and relaunch!
+    const zipAsset = release.assets.find(
+      (a) =>
+        a &&
+        typeof a.name === 'string' &&
+        a.name.toLowerCase() === 'presence-studio-update.zip' &&
+        typeof a.browser_download_url === 'string' &&
+        a.browser_download_url.startsWith(ALLOWED_RELEASE_PREFIX),
+    );
+    const exeAssetForId = release.assets.find(
+      (a) => a && typeof a.name === 'string' && a.name.toLowerCase() === 'presence-studio.exe',
+    );
+    if (!zipAsset) {
+      throw new Error('لم يتم العثور على حزمة التحديث في آخر إصدار.');
+    }
+
+    const resp = await fetchWithTimeout(
+      zipAsset.browser_download_url,
+      { headers: { 'User-Agent': 'Presence-Studio-Updater' } },
+      120000,
+    );
+    if (!resp.ok) {
+      throw new Error(`فشل تحميل التحديث من GitHub (رمز ${resp.status}).`);
+    }
+    const zipBuf = Buffer.from(await resp.arrayBuffer());
+    // Verify ZIP signature (PK\x03\x04)
+    if (zipBuf.length < 1024 || zipBuf[0] !== 0x50 || zipBuf[1] !== 0x4b) {
+      throw new Error('ملف التحديث غير صالح.');
+    }
+
+    const appRoot = path.resolve(__dirname, '..');
+    const tmpId = crypto.randomBytes(6).toString('hex');
+    const stagedZip = path.join(os.tmpdir(), `Presence-Studio-update-${tmpId}.zip`);
+    const helperScript = path.join(os.tmpdir(), `presence-studio-unzip-${tmpId}.ps1`);
+    fs.writeFileSync(stagedZip, zipBuf);
+
+    const psScript = [
+      '$ErrorActionPreference = "SilentlyContinue"',
+      '$oldPid = [int]$env:PS_OLD_PID',
+      '$zipPath = $env:PS_ZIP_PATH',
+      '$destDir = $env:PS_DEST_DIR',
+      '$exePath = $env:PS_RELAUNCH_EXE',
+      'if ($oldPid -gt 0) { Wait-Process -Id $oldPid -Timeout 15 }',
+      'Start-Sleep -Milliseconds 800',
+      'Expand-Archive -LiteralPath $zipPath -DestinationPath $destDir -Force',
+      'Remove-Item -LiteralPath $zipPath -Force',
+      'Start-Process -FilePath $exePath -ArgumentList @($destDir) -WorkingDirectory $destDir',
+      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force',
+    ].join('\r\n');
+    fs.writeFileSync(helperScript, psScript, 'utf8');
+
+    writeUpdaterState({
+      installedAssetId: String((exeAssetForId && exeAssetForId.id) || zipAsset.id || ''),
+      installedUpdatedAt: String((exeAssetForId && exeAssetForId.updated_at) || zipAsset.updated_at || ''),
+      installedCommit: remoteCommit,
+      updatedAt: new Date().toISOString(),
+    });
+    ipcBridge.clear();
+
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperScript],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+        env: {
+          ...process.env,
+          PS_OLD_PID: String(process.pid),
+          PS_ZIP_PATH: stagedZip,
+          PS_DEST_DIR: appRoot,
+          PS_RELAUNCH_EXE: process.execPath,
+        },
+      },
+    );
+    child.unref();
+
+    return { ok: true, restarting: true };
+  } finally {
+    updateInProgress = false;
+  }
 }
 
 // ---------------------------------------------------------------------------

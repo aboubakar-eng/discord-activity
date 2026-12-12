@@ -544,6 +544,28 @@ app.get('/api/desktop/update.bat', (_req, res) => {
   }
 });
 
+app.get('/api/app/update-check', (_req, res) => {
+  res.json({
+    updateAvailable: false,
+    canSelfUpdate: false,
+    isDesktopApp: false,
+    currentCommit: '',
+    latestCommit: '',
+    latestLabel: '',
+    publishedAt: '',
+    assetId: null,
+    releaseUrl: 'https://github.com/aboubakar-eng/discord-activity/releases/latest',
+  });
+});
+
+app.post('/api/app/apply-update', (req, res) => {
+  if (!requireAllowedOrigin(req, res)) return;
+  res.status(400).json({
+    ok: false,
+    error: 'التحديث التلقائي بضغطة زر يعمل من داخل تطبيق Windows (.exe).',
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Vite Dev Middleware / Production Static Serving
 // ---------------------------------------------------------------------------

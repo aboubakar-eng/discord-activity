@@ -967,11 +967,8 @@ function startEmbeddedServer(distDir) {
           sendJson(res, 200, result);
           if (result.ok && result.restarting) {
             setTimeout(() => {
-              isQuitting = true;
-              ipcBridge.clear();
-              ipcBridge.disconnect();
-              app.quit();
-            }, 500);
+              exitForUpdate();
+            }, 350);
           } else if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.show();
             mainWindow.focus();
@@ -1122,7 +1119,7 @@ function ensureWindowsDesktopShortcut() {
     const state = readUpdaterState();
     const desktopDir = app.getPath('desktop');
     const shortcutPath = path.join(desktopDir, 'Presence Studio.lnk');
-    if (state.desktopShortcutTarget === targetExe) {
+    if (state.desktopShortcutTarget === targetExe && fs.existsSync(shortcutPath)) {
       return;
     }
     const ok = shell.writeShortcutLink(shortcutPath, 'replace', {
@@ -1138,6 +1135,22 @@ function ensureWindowsDesktopShortcut() {
   } catch {
     // Non-fatal if Desktop is restricted
   }
+}
+
+function getWindowsPowerShellPath() {
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const fullPath = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(fullPath) ? fullPath : 'powershell.exe';
+}
+
+function buildCleanUpdateEnv(extraVars) {
+  const cleanEnv = { ...process.env };
+  // Strip portable wrapper & Electron internal vars so the relaunched .exe starts cleanly
+  delete cleanEnv.PORTABLE_EXECUTABLE_FILE;
+  delete cleanEnv.PORTABLE_EXECUTABLE_DIR;
+  delete cleanEnv.PORTABLE_EXECUTABLE_APP_FILENAME;
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  return { ...cleanEnv, ...extraVars };
 }
 
 async function fetchLatestGithubRelease(timeoutMs = 8000) {
@@ -1405,6 +1418,7 @@ async function applyDesktopUpdate(options = {}) {
       const tmpId = crypto.randomBytes(6).toString('hex');
       const stagedExe = path.join(os.tmpdir(), `Presence-Studio-update-${tmpId}.exe`);
       const helperScript = path.join(os.tmpdir(), `presence-studio-apply-${tmpId}.ps1`);
+      const logFile = path.join(app.getPath('userData'), 'last-update.log');
       fs.writeFileSync(stagedExe, buf);
 
       const psScript = [
@@ -1412,24 +1426,54 @@ async function applyDesktopUpdate(options = {}) {
         '$oldPid = [int]$env:PS_OLD_PID',
         '$src = $env:PS_SRC_EXE',
         '$dst = $env:PS_DST_EXE',
-        'if ($oldPid -gt 0) { Wait-Process -Id $oldPid -Timeout 20 }',
-        'Start-Sleep -Milliseconds 1200',
+        '$log = $env:PS_LOG_FILE',
+        'function Write-Log([string]$msg) {',
+        '  if ($log) {',
+        '    try { Add-Content -LiteralPath $log -Value ("[" + (Get-Date -Format "s") + "] " + $msg) -Encoding UTF8 } catch {}',
+        '  }',
+        '}',
+        'if ($log) { try { Set-Content -LiteralPath $log -Value ("[" + (Get-Date -Format "s") + "] Updater started") -Encoding UTF8 } catch {} }',
+        'if ($oldPid -gt 0) {',
+        '  try { Wait-Process -Id $oldPid -Timeout 15 -ErrorAction SilentlyContinue } catch {}',
+        '}',
+        'Start-Sleep -Milliseconds 1500',
+        '$expectedLen = (Get-Item -LiteralPath $src).Length',
         '$replaced = $false',
-        'for ($i = 0; $i -lt 30; $i++) {',
+        'for ($i = 0; $i -lt 60; $i++) {',
         '  try {',
-        '    Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
-        '    $replaced = $true',
-        '    break',
+        '    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop',
+        '    $dstLen = (Get-Item -LiteralPath $dst -ErrorAction Stop).Length',
+        '    if ($dstLen -eq $expectedLen) {',
+        '      $replaced = $true',
+        '      Write-Log "Replaced target EXE successfully on attempt $($i + 1)"',
+        '      break',
+        '    }',
         '  } catch {',
-        '    Start-Sleep -Milliseconds 700',
+        '    Start-Sleep -Milliseconds 750',
         '  }',
         '}',
         'if ($replaced) {',
-        '  Start-Process -FilePath $dst',
-        '} elseif (Test-Path -LiteralPath $src) {',
-        '  Start-Process -FilePath $src',
+        '  try { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue } catch {}',
+        '  try { Unblock-File -LiteralPath $dst -ErrorAction SilentlyContinue } catch {}',
+        '} else {',
+        '  Write-Log "Could not overwrite target EXE after retries; falling back to staged EXE"',
+        '  try { Unblock-File -LiteralPath $src -ErrorAction SilentlyContinue } catch {}',
         '}',
-        'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force',
+        '$launchExe = if ($replaced -and (Test-Path -LiteralPath $dst)) { $dst } elseif (Test-Path -LiteralPath $src) { $src } else { "" }',
+        'if ($launchExe) {',
+        '  $launchDir = Split-Path -Parent $launchExe',
+        '  Remove-Item Env:PORTABLE_EXECUTABLE_* -ErrorAction SilentlyContinue',
+        '  Remove-Item Env:PS_OLD_PID, Env:PS_SRC_EXE, Env:PS_DST_EXE, Env:PS_LOG_FILE -ErrorAction SilentlyContinue',
+        '  Start-Sleep -Milliseconds 700',
+        '  try {',
+        '    Start-Process -FilePath $launchExe -WorkingDirectory $launchDir -WindowStyle Normal -ErrorAction Stop',
+        '    Write-Log "Relaunched via Start-Process: $launchExe"',
+        '  } catch {',
+        '    Write-Log "Start-Process failed, trying explorer.exe fallback"',
+        '    try { Start-Process -FilePath "explorer.exe" -ArgumentList @($launchExe) } catch {}',
+        '  }',
+        '}',
+        'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
       ].join('\r\n');
       fs.writeFileSync(helperScript, psScript, 'utf8');
 
@@ -1443,19 +1487,20 @@ async function applyDesktopUpdate(options = {}) {
       ipcBridge.clear();
 
       const child = spawn(
-        'powershell.exe',
+        getWindowsPowerShellPath(),
         ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperScript],
         {
+          cwd: os.tmpdir(),
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
           shell: false,
-          env: {
-            ...process.env,
+          env: buildCleanUpdateEnv({
             PS_OLD_PID: String(process.pid),
             PS_SRC_EXE: stagedExe,
             PS_DST_EXE: targetExe,
-          },
+            PS_LOG_FILE: logFile,
+          }),
         },
       );
       child.unref();
@@ -1524,12 +1569,12 @@ async function applyDesktopUpdate(options = {}) {
       '$zipPath = $env:PS_ZIP_PATH',
       '$destDir = $env:PS_DEST_DIR',
       '$exePath = $env:PS_RELAUNCH_EXE',
-      'if ($oldPid -gt 0) { Wait-Process -Id $oldPid -Timeout 15 }',
-      'Start-Sleep -Milliseconds 800',
+      'if ($oldPid -gt 0) { Wait-Process -Id $oldPid -Timeout 15 -ErrorAction SilentlyContinue }',
+      'Start-Sleep -Milliseconds 1000',
       'Expand-Archive -LiteralPath $zipPath -DestinationPath $destDir -Force',
-      'Remove-Item -LiteralPath $zipPath -Force',
-      'Start-Process -FilePath $exePath -ArgumentList @($destDir) -WorkingDirectory $destDir',
-      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force',
+      'Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue',
+      'Start-Process -FilePath $exePath -ArgumentList @($destDir) -WorkingDirectory $destDir -WindowStyle Normal',
+      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     ].join('\r\n');
     fs.writeFileSync(helperScript, psScript, 'utf8');
 
@@ -1542,20 +1587,20 @@ async function applyDesktopUpdate(options = {}) {
     ipcBridge.clear();
 
     const child = spawn(
-      'powershell.exe',
+      getWindowsPowerShellPath(),
       ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperScript],
       {
+        cwd: os.tmpdir(),
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
         shell: false,
-        env: {
-          ...process.env,
+        env: buildCleanUpdateEnv({
           PS_OLD_PID: String(process.pid),
           PS_ZIP_PATH: stagedZip,
           PS_DEST_DIR: appRoot,
           PS_RELAUNCH_EXE: process.execPath,
-        },
+        }),
       },
     );
     child.unref();
@@ -1679,6 +1724,21 @@ function createTray() {
   });
 }
 
+function exitForUpdate() {
+  isQuitting = true;
+  try {
+    ipcBridge.clear();
+    ipcBridge.disconnect();
+  } catch {}
+  try {
+    if (tray && !tray.isDestroyed()) tray.destroy();
+  } catch {}
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+  } catch {}
+  app.exit(0);
+}
+
 function openMainWindow(port) {
   mainWindow = new BrowserWindow({
     width: 1240,
@@ -1693,6 +1753,13 @@ function openMainWindow(port) {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -1713,6 +1780,12 @@ function openMainWindow(port) {
   mainWindow.loadURL(`http://127.0.0.1:${port}`);
 }
 
+app.on('window-all-closed', (event) => {
+  if (!isQuitting) {
+    event.preventDefault();
+  }
+});
+
 app.whenReady().then(async () => {
   // 1. Automatically create Windows Desktop shortcut on first run (or if .exe moved)
   ensureWindowsDesktopShortcut();
@@ -1730,8 +1803,7 @@ app.whenReady().then(async () => {
           allowSkip: true,
         });
         if (result && result.ok && result.restarting) {
-          isQuitting = true;
-          app.quit();
+          exitForUpdate();
           return;
         }
       }

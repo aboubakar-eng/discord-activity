@@ -31,6 +31,7 @@ export function DiscordConnectModal({
   onDesktopAuthorized,
   onConnectIpc,
 }: DiscordConnectModalProps) {
+  const [appIdInput, setAppIdInput] = useState('');
   const [busyMode, setBusyMode] = useState<'app' | 'browser' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -65,6 +66,7 @@ export function DiscordConnectModal({
 
   useEffect(() => {
     if (!open) return;
+    setAppIdInput(resolvedPresetAppId);
     setError(null);
     setInfo(null);
     const handleMessage = (event: MessageEvent) => {
@@ -96,7 +98,7 @@ export function DiscordConnectModal({
       window.removeEventListener('keydown', handleEsc);
       stopPolling();
     };
-  }, [open, onConnected, onClose]);
+  }, [open, resolvedPresetAppId, onConnected, onClose]);
 
   if (!open) return null;
 
@@ -104,8 +106,9 @@ export function DiscordConnectModal({
     setError(null);
     setInfo(null);
 
-    if (!resolvedPresetAppId) {
-      setError('أدخل Client ID داخل القالب أولاً.');
+    const trimmedAppId = appIdInput.trim();
+    if (!/^\d{17,20}$/.test(trimmedAppId)) {
+      setError('أدخل معرّف التطبيق (Client ID) الصحيح أولاً (17 إلى 20 رقماً).');
       return;
     }
 
@@ -114,9 +117,9 @@ export function DiscordConnectModal({
 
     try {
       if (rpcStatus.isLocalhostRuntime) {
-        const ipcResult = await onConnectIpc(resolvedPresetAppId);
+        const ipcResult = await onConnectIpc(trimmedAppId);
         if (ipcResult?.ipcConnected && ipcResult.ipcUser) {
-          onDesktopAuthorized(ipcResult.ipcUser, resolvedPresetAppId);
+          onDesktopAuthorized(ipcResult.ipcUser, trimmedAppId);
           setBusyMode(null);
           onClose();
           return;
@@ -129,7 +132,7 @@ export function DiscordConnectModal({
         }
       }
 
-      const desktopAuth = await authorizeWithDiscordDesktop(resolvedPresetAppId, () => {
+      const desktopAuth = await authorizeWithDiscordDesktop(trimmedAppId, () => {
         setInfo('اضغط Authorize داخل برنامج ديسكورد لإتمام الربط.');
       });
 
@@ -141,15 +144,15 @@ export function DiscordConnectModal({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               code: desktopAuth.code,
-              clientId: resolvedPresetAppId,
+              clientId: trimmedAppId,
             }),
           });
         } catch {
           // Non-fatal if secrets aren't set
         }
 
-        await onConnectIpc(resolvedPresetAppId);
-        onDesktopAuthorized(desktopAuth.user, resolvedPresetAppId);
+        await onConnectIpc(trimmedAppId);
+        onDesktopAuthorized(desktopAuth.user, trimmedAppId);
         setBusyMode(null);
         onClose();
         return;
@@ -250,15 +253,62 @@ export function DiscordConnectModal({
           </button>
         </div>
 
+        {/* Client ID Field */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="connect-client-id" className="text-xs font-medium text-[#DBDEE1]">
+              معرّف التطبيق (Client ID)
+            </label>
+            <a
+              href="https://discord.com/developers/applications"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] text-[#8C96F8] hover:text-[#A9B1FF] transition-colors"
+            >
+              بوابة مطوري ديسكورد
+            </a>
+          </div>
+          <input
+            id="connect-client-id"
+            type="text"
+            dir="ltr"
+            inputMode="numeric"
+            value={appIdInput}
+            onChange={(e) => setAppIdInput(e.target.value.replace(/[^\d]/g, '').slice(0, 20))}
+            placeholder="مثال: 123456789012345678"
+            className="w-full bg-[#0E1014] border border-white/[0.1] focus:border-[#5865F2] rounded-xl px-3.5 py-2.5 text-sm font-mono text-white placeholder-[#6D737D] text-left outline-none transition-colors"
+          />
+        </div>
+
+        {/* Redirect URI Box (always visible so user can paste it into Discord Bot OAuth2 -> Redirects) */}
+        <div className="space-y-1.5">
+          <p className="text-xs text-[#949BA4]">
+            أضف هذا الرابط في <span className="text-[#DBDEE1] font-medium">OAuth2 → Redirects</span> داخل البوت:
+          </p>
+          <div className="flex items-center gap-2 bg-[#0E1014] border border-white/[0.08] rounded-xl px-3 py-2">
+            <code dir="ltr" className="flex-1 font-mono text-[11px] text-[#DBDEE1] truncate text-left">
+              {displayRedirectUri}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyUri}
+              className="px-2.5 py-1 text-[11px] text-[#DBDEE1] hover:text-white bg-[#1E222D] rounded-lg inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copiedUri ? <Check className="w-3 h-3 text-[#23A55A]" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedUri ? 'تم' : 'نسخ'}</span>
+            </button>
+          </div>
+        </div>
+
         {/* Clean Connection Buttons */}
-        <div className={`grid grid-cols-1 ${oauthConfigured ? 'sm:grid-cols-2' : ''} gap-3`}>
+        <div className={`grid grid-cols-1 ${oauthConfigured ? 'sm:grid-cols-2' : ''} gap-3 pt-1`}>
           <button
             type="button"
             onClick={handleConnectViaApp}
             disabled={busyMode !== null}
-            className="p-4 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+            className="p-3.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
           >
-            <Monitor className="w-5 h-5 shrink-0" />
+            <Monitor className="w-4 h-4 shrink-0" />
             <span className="text-sm font-bold whitespace-nowrap">
               {busyMode === 'app' ? 'جاري الاتصال...' : 'اتصال مباشر بتطبيق ديسكورد'}
             </span>
@@ -269,9 +319,9 @@ export function DiscordConnectModal({
               type="button"
               onClick={handleConnectViaBrowser}
               disabled={busyMode !== null}
-              className="p-4 rounded-xl bg-[#1C202A] hover:bg-[#252A36] border border-white/[0.1] disabled:opacity-60 text-white transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+              className="p-3.5 rounded-xl bg-[#1C202A] hover:bg-[#252A36] border border-white/[0.1] disabled:opacity-60 text-white transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
             >
-              <Globe className="w-5 h-5 text-[#8C96F8] shrink-0" />
+              <Globe className="w-4 h-4 text-[#8C96F8] shrink-0" />
               <span className="text-sm font-bold whitespace-nowrap">
                 {busyMode === 'browser' ? 'جاري الفتح...' : 'عبر المتصفح'}
               </span>
@@ -293,28 +343,6 @@ export function DiscordConnectModal({
           >
             {error}
           </p>
-        )}
-
-        {/* Show Redirect URI only when OAuth browser mode is configured */}
-        {oauthConfigured && (
-          <div className="pt-3 border-t border-white/[0.08] space-y-2">
-            <p className="text-[11px] text-[#949BA4]">
-              رابط <span className="text-[#DBDEE1]">OAuth2 → Redirects</span> (للربط عبر المتصفح فقط):
-            </p>
-            <div className="flex items-center gap-2 bg-[#0E1014] border border-white/[0.08] rounded-lg px-3 py-1.5">
-              <code dir="ltr" className="flex-1 font-mono text-[11px] text-[#DBDEE1] truncate text-left">
-                {displayRedirectUri}
-              </code>
-              <button
-                type="button"
-                onClick={handleCopyUri}
-                className="px-2 py-1 text-[11px] text-[#DBDEE1] hover:text-white bg-[#1E222D] rounded inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedUri ? <Check className="w-3 h-3 text-[#23A55A]" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedUri ? 'تم' : 'نسخ'}</span>
-              </button>
-            </div>
-          </div>
         )}
       </div>
     </div>

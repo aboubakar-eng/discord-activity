@@ -566,11 +566,11 @@ export default function App() {
         ...prev,
         connected: true,
         user,
-        defaultApplicationId: prev.defaultApplicationId || applicationId,
+        defaultApplicationId: applicationId || prev.defaultApplicationId,
       }));
-      setDraft((prev) =>
-        prev.applicationId ? prev : { ...prev, applicationId },
-      );
+      if (applicationId) {
+        setDraft((prev) => ({ ...prev, applicationId }));
+      }
       showToast('success', `تم تفويض وربط حساب ${user.globalName} من تطبيق ديسكورد بنجاح.`);
     },
     [showToast],
